@@ -650,7 +650,7 @@ static ssize_t w25q64_write(struct file *file, const char __user *ubuf,
 	* W25Q页编程限制：一次页编程命令不能跨256B页边界，跨页会发生数据回绕（硬件特性）
 	* 所以必须循环切分，保证每一次w25q64_page_program都不跨页
 	*/
-	for (off = 0; off < n; off += ret) {
+	for (off = 0; off < n; ) {
 		// 当前这一段的Flash物理地址
 		u32 addr = (u32)*ppos + off;
 		// 当前地址在本页内的偏移：addr % 256
@@ -665,6 +665,13 @@ static ssize_t w25q64_write(struct file *file, const char __user *ubuf,
 		ret = w25q64_page_program(priv, addr, buf + off, chunk);
 		if (ret)
 			break; // 任意一段出错，立刻跳出循环，不再继续写
+
+		/*
+		 * page_program 成功时返回 0，不能拿返回值当步进量，
+		 * 否则 off 永远不前进，会反复对同一段数据页编程（进程卡死）。
+		 * 每轮按实际写入的 chunk 前进。
+		 */
+		off += chunk;
 	}
 
 	mutex_unlock(&priv->lock);
