@@ -14,6 +14,7 @@
 | [`at24c02/`](at24c02/README.md) | i2c_driver + 裸 cdev | I2C EEPROM | `at24c02` | 自带 `i2c-stub` 假总线，无芯片可测 |
 | [`w25q64/`](w25q64/README.md) | spi_driver + 裸 cdev | SPI NOR Flash | `w25q64` | 自带假 SPI 控制器 + C++ CLI |
 | [`pwm_servo/`](pwm_servo/README.md) | pwm consumer + 裸 cdev | PWM 舵机 | `pwm_servo` | 频率/占空比可调，可用示波器看波形 |
+| [`gpio_key/`](gpio_key/README.md) | platform + input 子系统 | GPIO3_A1 按键（杜邦线） | `gpio_key` | GPIO 中断 + evdev，学硬件主动推事件 |
 
 每个工程目录**自包含**，结构完全一致：
 
