@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-pwm-servo.dts - 备用方案：一颗完整的板级 dts
+ *
+ * 用法：make dtb 生成 out/tspi-rk3566-pwm-servo.dtb，替换 boot.img 里的 dtb。
+ * 大多数时候用 overlay（pwm_servo-overlay.dts）就够了，这个文件是给
+ * "不方便改 ubootEnv.txt" 或者要一次性把设备树烘进固件的场景准备的。
+ *
+ * 注意：这个文件不能再写 /dts-v1/ 和 /plugin/，因为它不是 overlay，
+ * 而是直接 include 板级 dts 再追加节点。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	pwm_servo: pwm-servo {
+		compatible = "work,pwm-servo";
+		pwms = <&pwm8 0 20000000 0>;
+		pwm-names = "servo";
+		min-pulse-ns = <500000>;
+		max-pulse-ns = <2500000>;
+		default-frequency-hz = <50>;
+		status = "okay";
+	};
+};
