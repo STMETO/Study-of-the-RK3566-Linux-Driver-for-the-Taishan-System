@@ -23,7 +23,7 @@ GPIO3_A1 电平变化
 | 复位键 | 硬复位电路拉 SoC RESET 脚 | 根本不进内核，软件看不到 |
 | recovery 键 | saradc 通道 0 的 ADC 按键（`adc-keys`，KEY_RESTART） | 靠 100ms 轮询，没有中断；且已被占用 |
 
-所以用 **GPIO3_A1 自制按键**：内部上拉，杜邦线碰 GND = 按下，松开 = 释放。
+所以用 **GPIO3_A1 自制按键**：overlay 里用 pinctrl 把该脚复用成 GPIO 并打开内部上拉，杜邦线碰 GND = 按下，松开 = 释放。
 
 ## 2. 目录结构
 
@@ -58,13 +58,15 @@ make compdb       # 生成 compile_commands.json（clangd 跳转用）
 make clean
 ```
 
-`make verify` 的 5 项断言：
+`make verify` 的 7 项断言：
 
 1. 根节点下存在平台设备节点 `gpio-key`（不带 `@地址`）；
 2. `compatible = "work,gpio-key"`；
 3. `key-gpios` 的第一个 cell 等于 `gpio@fe760000` 的 phandle（说明 `&gpio3` 解析对了），第三个 cell 是 1（低电平有效）；
 4. `linux,code = <0x1c>`（KEY_ENTER = 28）；
-5. `debounce-ms = <0x14>`（20ms）。
+5. `debounce-ms = <0x14>`（20ms）；
+6. 节点上有 `pinctrl-names = "default"` 和 `pinctrl-0`，且 `pinctrl-0` 指向 overlay 定义的引脚组（phandle 对得上）；
+7. 引脚组的 `rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>`：bank=3、pin=1（GPIO3_A1）、mux=0（GPIO），第 4 个 cell 等于基准 dtb 里 `pcfg-pull-up` 的 phandle（确实开了内部上拉）。
 
 ## 4. 部署到板子
 
@@ -223,12 +225,24 @@ gpio_key bench [--seconds N]  统计 N 秒内的次数与最短/最长/平均间
 ## 7. 设备树属性
 
 ```dts
+/* 平台设备：告诉驱动用哪个脚、上报什么键码 */
 gpio_key: gpio-key {
         compatible = "work,gpio-key";
         status = "okay";
         key-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
         linux,code = <KEY_ENTER>;
         debounce-ms = <20>;
+        pinctrl-names = "default";
+        pinctrl-0 = <&gpio_key_pins>;
+};
+
+/* 引脚配置：复用为 GPIO + 内部上拉（瑞芯微 pinctrl 要求 function/group 两层） */
+&pinctrl {
+        gpio-key {
+                gpio_key_pins: gpio-key-pins {
+                        rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>;
+                };
+        };
 };
 ```
 
@@ -238,6 +252,15 @@ gpio_key: gpio-key {
 | `key-gpios` | 是 | 三个 cell：控制器、引脚、有效电平 |
 | `linux,code` | 否 | 默认 `KEY_ENTER`(28)，改成别的键码就能当别的键 |
 | `debounce-ms` | 否 | 默认 20，0 表示不消抖 |
+| `pinctrl-names` | 是 | 固定 `"default"`；内核在 probe 之前（`pinctrl_bind_pins`）先应用这个状态 |
+| `pinctrl-0` | 是 | 指向引脚组，负责「复用为 GPIO + 内部上拉」 |
+
+`rockchip,pins` 每四个 cell 一组：`<bank pin mux config>`。本工程是
+`<3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>`：GPIO3 的 A1 脚、复用成 GPIO（0 号功能）、
+开内部上拉。**这一步不能省**：Linux 的 GPIO 接口（`GPIOD_IN`、`GPIO_ACTIVE_LOW`）
+只表达方向和有效电平，没有"拉电阻"语义，pull 属于 pinctrl 的 pinconf；
+不写 `pinctrl-0` 的话引脚保持复位默认值（多数是不拉/下拉），按键接 GND 时
+松开也读不到高电平，永远不会产生边沿。
 
 节点挂在**根节点下**（不是 `&i2c2` / `&spi3` 这种总线子节点），所以没有 `reg`，
 内核会把它枚举成"没有地址的 platform_device"，sysfs 路径就是

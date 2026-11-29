@@ -29,8 +29,11 @@
  *     没有中断，学不到 request_irq。
  *
  * 所以用 GPIO3_A1 自制按键：
- *   - GPIO3_A1 开内部上拉（dts 里没写 bias，但 input 模式 + 上拉是 RK GPIO 默认行为；
- *     驱动里用 GPIOD_IN，读取时若悬空会随机跳，所以一定要接东西）；
+ *   - 设备树 overlay 里用 pinctrl 把 GPIO3_A1 复用成 GPIO 并打开内部上拉
+ *     （rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>）；
+ *   - 注意：GPIO 子系统本身没有"拉电阻"概念，GPIOD_IN / GPIO_ACTIVE_LOW 只表达
+ *     方向和有效电平；pull 属于 pinctrl 的 pinconf，不写 pinctrl-0 就没人设置它，
+ *     引脚会保持复位默认值（多数是不拉/下拉），所以上下拉必须在设备树里配好；
  *   - 杜邦线一头插 GPIO3_A1、一头碰 GND = 按下（低电平）；
  *   - 松开后内部上拉回到高电平 = 释放。
  *
