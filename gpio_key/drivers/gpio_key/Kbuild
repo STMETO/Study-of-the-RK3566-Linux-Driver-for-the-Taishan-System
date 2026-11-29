@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Kbuild 只写一行：把 gpio_key.c 编成 gpio_key.ko。
+# 真正的编译在 Makefile 里通过 `make -C $(KERNEL_DIR) M=<staging> modules` 触发，
+# staging 目录里会同时放入 gpio_key.c、Kbuild 和 gpio_key_uapi.h。
+obj-m := gpio_key.o
