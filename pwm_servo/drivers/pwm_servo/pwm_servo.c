@@ -8,8 +8,7 @@
  *   led8      ：platform + 裸 cdev，操作"内存里模拟的寄存器"
  *   at24c02   ：i2c_driver  + 裸 cdev，通过 i2c_smbus_* 访问芯片
  *   w25q64    ：spi_driver  + 裸 cdev，自己拼 spi_message 访问芯片
- *   pwm_servo ：platform + 裸 cdev，但**不直接操作寄存器**，
- *               而是作为"消费者"调用内核 pwm 子系统的 API
+ *   pwm_servo ：platform + 裸 cdev，但不直接操作寄存器，而是作为"消费者"调用内核 pwm 子系统的 API
  *
  * 为什么要这样做：
  *   PWM 是有"标准子系统"的设备。SoC 里的 PWM 控制器（pwm@fe6f0000 等）
@@ -21,8 +20,7 @@
  *       pwm_enable() 开始输出
  *   这三步，就完成了对舵机的控制。
  *
- *   这也是内核里绝大多数"使用 PWM 的外设"的写法（背光、风扇、蜂鸣器、
- *   舵机、电机），学一次能吃很久。
+ *   这也是内核里绝大多数"使用 PWM 的外设"的写法（背光、风扇、蜂鸣器、舵机、电机），学一次能吃很久。
  *
  * 硬件：SG90 舵机（9g 舵机）
  *   - 信号线接 PWM 输出脚（默认 pwm8 → GPIO3_B1）
@@ -136,50 +134,101 @@ static int pwm_servo_apply_locked(struct pwm_servo_dev *priv)
 }
 
 /*
- * 设置频率。
+ * 设置PWM频率。
  *
- * 关键点：换频率时**保持占空比（百分比）不变**。
- * 比如原来是 50Hz / 1.5ms（7.5%），改成 100Hz 以后应该变成 100Hz / 0.75ms，
- * 而不是继续保持 1.5ms（那样占空比就变成 15% 了）。
+ * 核心设计思路：修改频率时保持占空比百分比不变，而不是保持高电平绝对时间不变。
+ * 举例：
+ *   原状态：50Hz，周期20000000ns，duty=1500000ns → 占空比 = 1500000 / 20000000 = 7.5%
+ *   修改为100Hz：新周期10000000ns，按比例缩放duty → duty=750000ns，仍然是7.5%
+ *   如果不做缩放、硬保持duty=1500000ns，占空比会变成15%，不符合示波器调试直觉。
  *
- * 只有在 freq 变化时按比例缩放 duty，才能让"频率"和"占空比"两个参数
- * 互相独立，符合示波器上观察的直觉。
+ * 适用场景：这个逻辑是给通用PWM调试用（示波器观察、蜂鸣器等）；
+ * 【注意】SG90舵机不能随便改频率，必须固定50Hz，舵机只关心0.5~2.5ms的绝对脉宽，
+ * 舵机场景下这个“保持占空比”的缩放逻辑反而不是舵机协议要求的，只是驱动通用PWM能力。
+ *
+ * 调用约定：调用者必须提前持有 priv->lock 互斥锁，防止并发修改状态。
  */
 static void pwm_servo_set_freq_locked(struct pwm_servo_dev *priv, u32 freq_hz)
 {
-	u64 new_period_ns;
-	u64 new_duty_ns;
-	u32 old_period_ns = priv->period_ns;
+	u64 new_period_ns;   // 新频率对应的周期，单位ns，64位防止溢出
+	u64 new_duty_ns;     // 缩放后新的高电平时间，单位ns
+	u32 old_period_ns = priv->period_ns; // 修改前旧周期，单位ns
 
-	freq_hz = clamp_t(u32, freq_hz, PWM_SERVO_FREQ_MIN_HZ,
-			  PWM_SERVO_FREQ_MAX_HZ);
+	// 第一步：钳位频率，限制在驱动允许的最小、最大频率之间，防止非法值
+	freq_hz = clamp_t(u32, freq_hz, PWM_SERVO_FREQ_MIN_HZ,PWM_SERVO_FREQ_MAX_HZ);
+
+	// 由频率换算成新周期：period(ns) = 1e9 / freq(HZ)，四舍五入
 	new_period_ns = DIV_ROUND_CLOSEST_ULL(NSEC_PER_SEC, freq_hz);
 
+	// 分支：判断是否是第一次初始化（旧周期为0，还没有有效状态）
 	if (old_period_ns == 0) {
-		/* 理论上不会发生，防御性处理 */
+		/* 防御分支：理论上正常probe流程不会走到这里
+		* 随便给一个默认占空比 5%（period/20），避免duty=0无输出 */
 		new_duty_ns = new_period_ns / 20;
 	} else {
+		/* 核心缩放公式：
+		* 占空比 = priv->duty_ns / old_period_ns
+		* 新duty = 新周期 × 占空比
+		* new_duty_ns = priv->duty_ns * new_period_ns / old_period_ns
+		*
+		* 全部用u64运算，避免乘法溢出！
+		* 如果直接用u32相乘，大数场景乘法会溢出截断，结果错乱。
+		*/
 		new_duty_ns = (u64)priv->duty_ns * new_period_ns / old_period_ns;
 	}
 
+	// 更新私有结构体里的频率、周期成员
 	priv->freq_hz = freq_hz;
 	priv->period_ns = (u32)new_period_ns;
+	// 把新duty钳位：duty不能>=period，防止底层pwm_config报-EINVAL
 	priv->duty_ns = pwm_servo_clamp_duty((u32)new_duty_ns, priv->period_ns);
 }
+ 
 
-/* 按"角度"计算脉宽：0 度 -> min_pulse，180 度 -> max_pulse，线性插值 */
+/*
+ * 功能：舵机角度 → 对应的PWM高电平脉宽(ns)，线性映射
+ * 映射规则：线性插值
+ *    angle = 0°   → 输出 min_pulse_ns （最小脉宽，一般0.5ms）
+ *    angle = 180° → 输出 max_pulse_ns （最大脉宽，一般2.5ms）
+ *    0~180°之间按直线均匀换算
+ *
+ * 入参 angle：目标角度，s32有符号，支持负角度输入，函数内部会钳位
+ * 返回值：换算后的高电平脉宽，单位ns，直接给 SET_DUTY_NS ioctl 使用
+ *
+ * 前提约定：
+ *  - PWM载波周期固定为20ms（50Hz SG90标准舵机）
+ *  - priv->min_pulse_ns / priv->max_pulse_ns 在probe时配置好
+ *  - PWM_SERVO_ANGLE_MAX 宏定义为 180
+ */
 static u32 pwm_servo_angle_to_pulse_ns(struct pwm_servo_dev *priv, s32 angle)
 {
-	u64 span_ns;
-	u64 pulse_ns;
+	u64 span_ns;      // 脉宽总跨度：最大脉宽 - 最小脉宽
+	u64 pulse_ns;     // 最终计算出来的目标脉宽，u64防止乘法溢出
 
+	// 第一步：角度钳位，限制在 [PWM_SERVO_ANGLE_MIN, PWM_SERVO_ANGLE_MAX]
+	// 比如 MIN=0，MAX=180；传入-10或者200，都会被限制到0/180，防止越界
 	angle = clamp_t(s32, angle, PWM_SERVO_ANGLE_MIN, PWM_SERVO_ANGLE_MAX);
 
+	// 计算脉宽区间跨度
+	// 例：min=500000ns(0.5ms), max=2500000ns(2.5ms) → span_ns = 2000000ns
 	span_ns = priv->max_pulse_ns - priv->min_pulse_ns;
+
+	/*
+	* 线性插值公式：
+	* pulse = min_pulse + (max_pulse - min_pulse) * angle / angle_max
+	*
+	* 示例：angle=90
+	* pulse = 500000 + 2000000 * 90 / 180 = 1500000ns (1.5ms，中位)
+	*
+	* 注意：全部用u64运算
+	* span_ns * angle 这一步乘法很容易溢出u32，所以先放到u64变量
+	*/
 	pulse_ns = priv->min_pulse_ns + span_ns * angle / PWM_SERVO_ANGLE_MAX;
 
+	// 强转u32返回：业务上脉宽范围很小，一定在u32范围内，安全
 	return (u32)pulse_ns;
 }
+ 
 
 /* 反过来：把当前脉宽换算成角度，读状态时用 */
 static s32 pwm_servo_pulse_ns_to_angle(struct pwm_servo_dev *priv, u32 pulse_ns)
@@ -197,9 +246,8 @@ static s32 pwm_servo_pulse_ns_to_angle(struct pwm_servo_dev *priv, u32 pulse_ns)
 	if (pulse_ns >= priv->max_pulse_ns)
 		return PWM_SERVO_ANGLE_MAX;
 
-	angle = (s32)(((u64)(pulse_ns - priv->min_pulse_ns) * PWM_SERVO_ANGLE_MAX +
-		       span_ns / 2) /
-		      span_ns);
+	// + span_ns / 2`是无符号整数除法的四舍五入补丁
+	angle = (s32)(((u64)(pulse_ns - priv->min_pulse_ns) * PWM_SERVO_ANGLE_MAX + span_ns / 2) / span_ns);
 	return angle;
 }
 
@@ -377,7 +425,9 @@ static ssize_t pwm_servo_read(struct file *file, char __user *buf,
 		return 0;
 
 	mutex_lock(&priv->lock);
+	// 将duty传化为角度
 	angle = pwm_servo_pulse_ns_to_angle(priv, priv->duty_ns);
+	// 格式化字符串，写到缓冲区 kbuf，并且保证不会越界
 	len = scnprintf(kbuf, sizeof(kbuf),
 			"freq=%uHz period=%uns duty=%uns duty_ratio=%u.%03u%% angle=%ddeg enabled=%d\n",
 			priv->freq_hz, priv->period_ns, priv->duty_ns,
@@ -430,48 +480,77 @@ static ssize_t pwm_servo_write(struct file *file, const char __user *buf,
 	kbuf[count] = '\0';
 
 	/* 去掉末尾换行，方便 echo 直接写 */
+	//缓冲区里所有 '\n' 换行符替换成 '\0'（字符串结束符）
 	strreplace(kbuf, '\n', '\0');
 
+	// 去掉字符串头部和尾部的空白字符
 	token = strim(kbuf);
 	if (!*token)
 		return -EINVAL;
 
 	/* 第一段：频率 */
+	// 在字符串 `s` 里，查找第一个等于 `c` 的字符，返回它的指针；找不到返回 NULL
 	rest = strchr(token, ' ');
 	if (rest) {
 		*rest = '\0';
 		rest++;
 	}
 
+	// 把字符串token按十进制，转成 unsigned int，结果存入freq
 	if (kstrtouint(token, 10, &freq))
 		return -EINVAL;
 
 	mutex_lock(&priv->lock);
 	pwm_servo_set_freq_locked(priv, freq);
 
-	/* 第二段（可选）：占空比 */
+	/*
+	* 第二段（可选解析：占空比/脉宽）
+	* 场景：支持一行输入多个参数，例如：echo freq=50 duty=1500000 > /dev/pwm_servo
+	* 前面已经用strchr找到分隔符，rest指向duty=xxx这部分字符串。
+	* 这一段是可选分支：只有rest不为NULL，才会解析这一组参数；
+	* 如果用户只写freq=50，不带duty，rest为NULL，直接跳过这一段。
+	*/
 	if (rest) {
-		u32 duty_ns;
+		u32 duty_ns;    // 存放解析出来的目标高电平脉宽，单位ns
 
+		// 对剩下的字符串做头尾空白裁剪，容错：去掉前后空格、tab
 		rest = strim(rest);
+		/*
+		* *rest 判断：裁剪之后字符串不是空串
+		* 防止这种情况：输入 "freq=50,   " ，逗号后面只有空格，trim完是空字符串
+		* 空串就不执行解析，避免传给解析函数造成kstrtouint解析失败
+		*/
 		if (*rest) {
+			// 解析duty参数，支持两种写法：duty=1500000（ns）或者 duty=75permille（千分比占空比）
 			ret = pwm_servo_parse_duty(priv, rest, &duty_ns);
+			// 解析失败（非法数字、格式不对），释放锁，返回错误码给用户态
 			if (ret) {
 				mutex_unlock(&priv->lock);
 				return ret;
 			}
+			// 解析成功，更新私有变量里的duty_ns
 			priv->duty_ns = duty_ns;
 		}
 	}
 
+	/*
+	* 把当前priv里的频率、duty等参数真正下发到PWM硬件
+	* apply_locked内部会调用 pwm_config()，配合 priv->enabled 开关状态
+	* 命名带_locked，代表调用前必须已经持有priv->lock，函数内部不自己加锁
+	*/
 	ret = pwm_servo_apply_locked(priv);
+	// 参数全部更新、硬件配置完成，释放互斥锁
 	mutex_unlock(&priv->lock);
 
+	// apply失败，返回错误码，用户态write会收到失败
 	if (ret)
 		return ret;
 
+	// 全部成功，返回本次write收到的字节数count
+	// 对于write回调，返回count代表：所有输入字节全部正常消费
 	return count;
 }
+
 
 /*
  * ioctl：结构化接口，CLI 主要走这条路。
@@ -507,25 +586,28 @@ static long pwm_servo_ioctl(struct file *file, unsigned int cmd,
 			ret = -EFAULT;
 			break;
 		}
+		// 这里了只设置了priv结构体
 		pwm_servo_set_freq_locked(priv, value32);
+		// 这里才实际写入pwm控制器
 		ret = pwm_servo_apply_locked(priv);
 		break;
 
-	case PWM_SERVO_IOC_SET_DUTY_NS:
+	case PWM_SERVO_IOC_SET_DUTY_NS:	// 直接设置高电平纳秒数（绝对时间）
 		if (get_user(value32, (u32 __user *)uarg)) {
 			ret = -EFAULT;
 			break;
 		}
+		// 
 		priv->duty_ns = pwm_servo_clamp_duty(value32, priv->period_ns);
 		ret = pwm_servo_apply_locked(priv);
 		break;
 
-	case PWM_SERVO_IOC_SET_DUTY_PERMILLE:
+	case PWM_SERVO_IOC_SET_DUTY_PERMILLE:	// 设置千分比（‰，千分之几），是相对值
 		if (get_user(value32, (u32 __user *)uarg)) {
 			ret = -EFAULT;
 			break;
 		}
-		value32 = min_t(u32, value32, 1000);
+		value32 = min_t(u32, value32, 1000);	// 千分比，需要钳位
 		priv->duty_ns = pwm_servo_clamp_duty(
 			(u32)((u64)priv->period_ns * value32 / 1000),
 			priv->period_ns);
@@ -537,6 +619,7 @@ static long pwm_servo_ioctl(struct file *file, unsigned int cmd,
 			ret = -EFAULT;
 			break;
 		}
+		// 先将角度换算为duty
 		priv->duty_ns = pwm_servo_clamp_duty(
 			pwm_servo_angle_to_pulse_ns(priv, value32s),
 			priv->period_ns);
@@ -610,10 +693,10 @@ static int pwm_servo_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	priv->freq_hz = clamp_t(u32, freq_hz, PWM_SERVO_FREQ_MIN_HZ,
-				PWM_SERVO_FREQ_MAX_HZ);
-	priv->period_ns = (u32)DIV_ROUND_CLOSEST_ULL(NSEC_PER_SEC,
-						     priv->freq_hz);
+	// 把数值钳位（限制）在 [min, max] 区间内，防止越界
+	priv->freq_hz = clamp_t(u32, freq_hz, PWM_SERVO_FREQ_MIN_HZ,PWM_SERVO_FREQ_MAX_HZ);
+	// 64 位无符号除法，四舍五入取最近整数，不是单纯截断向 0 取整,频率 → 周期(ns)
+	priv->period_ns = (u32)DIV_ROUND_CLOSEST_ULL(NSEC_PER_SEC,priv->freq_hz);
 
 	/*
 	 * 取得设备树里 pwms 指定的那个 PWM 通道。
@@ -636,7 +719,7 @@ static int pwm_servo_probe(struct platform_device *pdev)
 
 	/* 初始位置：0 度和 180 度的中点，也就是舵机的中位 */
 	priv->duty_ns = (priv->min_pulse_ns + priv->max_pulse_ns) / 2;
-
+	// duty_ns：高电平持续时间（纳秒）, period_ns：PWM 完整周期（纳秒）
 	ret = pwm_config(priv->pwm, priv->duty_ns, priv->period_ns);
 	if (ret) {
 		dev_err(dev, "pwm_config 失败: %d\n", ret);
