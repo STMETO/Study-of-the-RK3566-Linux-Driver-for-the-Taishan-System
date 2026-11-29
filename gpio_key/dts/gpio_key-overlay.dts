@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * gpio_key-overlay.dts - 给泰山派 RK3566 加一个"按键"设备树节点
+ *
+ * 用法：板子上的 U-Boot 读 /boot/ubootEnv.txt 的 overlays= 行，启动时把
+ *       gpio_key.dtbo 叠加到基准 dtb 上（scripts/set_overlay.sh 会自动改）。
+ *
+ * 和前几个工程的 overlay 有一个关键区别：
+ *   - at24c02 / w25q64 是挂在总线控制器下面的子节点（&i2c2 / &spi3），
+ *     节点名里有地址（eeprom@50、flash@0）。
+ *   - 这个按键不挂在任何总线上，是"根节点下的一个平台设备"（platform_device），
+ *     所以用 target-path = "/" 直接往根节点塞子节点，节点名 gpio-key 不带地址。
+ *
+ * 注意：overlay 里不能写 /dts-v1/ 以外的全局节点头，/plugin/ 是必须的，
+ *       否则 dtc 会报 syntax error（这个坑已经在 w25q64 里踩过一次）。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/* RK_PA1 这类引脚宏来自内核的 dt-bindings/pinctrl/rockchip.h，
+ * KEY_ENTER 来自 dt-bindings/input/input.h，GPIO_ACTIVE_LOW 来自 gpio.h。
+ * 三个头文件都在 $(KERNEL_DIR)/include 下，Makefile 的 DTS_CPPFLAGS 已经加了搜索路径。 */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+
+/ {
+	fragment@0 {
+		/* 挂到基准设备树的根节点 "/" 下面。
+		 * 不能用 &root 这种标签，因为基准 dtb 的 __symbols__ 里没有 root 标签。 */
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名 gpio-key（不带 @地址）：
+			 *   - of_platform 会为它生成 platform_device，名字就是 "gpio-key"；
+			 *   - 驱动里 of_match_table 的 compatible = "work,gpio-key" 负责匹配；
+			 *   - 因为根节点没有 reg，内核不会把它当成 memory-mapped 设备。
+			 *
+			 * 为什么不用内核自带的 gpio-keys 驱动？
+			 *   那个驱动的 compatible 是 "gpio-keys"（有 s），本工程要自己写
+			 *   request_threaded_irq + input 上报，所以故意用 "gpio-key"，
+			 *   保证不会被 gpio-keys.c 抢先 probe。
+			 */
+			gpio_key: gpio-key {
+				compatible = "work,gpio-key";
+				status = "okay";
+
+				/* 驱动里 devm_gpiod_get(dev, "key", ...) 会找 "key-gpios"。
+				 * 三个 cell 的含义（#gpio-cells = <2> 再加一个 flag）：
+				 *   &gpio3       —— GPIO3 这一组
+				 *   RK_PA1       —— A 组的第 1 脚，即 GPIO3_A1
+				 *   GPIO_ACTIVE_LOW —— 低电平有效：按下时是低电平，对应"按下" */
+				key-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
+
+				/* 上报给 input 子系统的键码。KEY_ENTER = 28，
+				 * 用户态看到的 key code 就是 28（evtest 会显示 KEY_ENTER）。 */
+				linux,code = <KEY_ENTER>;
+
+				/* 软件消抖窗口：20ms 内的重复边沿都当抖动丢掉。
+				 * 接 pwm 方波做自动测试时可以改成 0（方波没有抖动）。 */
+				debounce-ms = <20>;
+			};
+		};
+	};
+};
