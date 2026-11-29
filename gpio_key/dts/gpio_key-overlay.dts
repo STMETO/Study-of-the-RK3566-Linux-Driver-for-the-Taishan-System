@@ -11,6 +11,19 @@
  *   - 这个按键不挂在任何总线上，是"根节点下的一个平台设备"（platform_device），
  *     所以用 target-path = "/" 直接往根节点塞子节点，节点名 gpio-key 不带地址。
  *
+ * 两个 fragment 各管一件事：
+ *   fragment@0：根节点下加平台设备 gpio-key（驱动匹配、GPIO、键码、消抖）；
+ *   fragment@1：&pinctrl 下加引脚组，把 GPIO3_A1 复用成 GPIO 并开内部上拉。
+ *
+ * 为什么必须配 pinctrl：
+ *   - 复用关系：RK3568 复位默认多数脚就是 GPIO，gpiod_direction_input() 也会经
+ *     pinctrl 的 gpio_set_direction 回调把脚强制切回 GPIO；但显式写一遍最保险，
+ *     而且能表达"这个脚是按键，别被别的 function 抢走"。
+ *   - 上下拉：Linux 的 GPIO 接口（GPIOD_IN / GPIO_ACTIVE_LOW）**没有拉电阻语义**，
+ *     pull 只能由 pinctrl 的 pinconf 设置。不写 pinctrl-0 的话，这个脚的 pull
+ *     寄存器保持复位默认值（多数是不拉/下拉），按键接 GND 就可能永远读不到高电平、
+ *     产生不了边沿。所以这里显式配 &pcfg_pull_up。
+ *
  * 注意：overlay 里不能写 /dts-v1/ 以外的全局节点头，/plugin/ 是必须的，
  *       否则 dtc 会报 syntax error（这个坑已经在 w25q64 里踩过一次）。
  */
@@ -61,6 +74,43 @@
 				/* 软件消抖窗口：20ms 内的重复边沿都当抖动丢掉。
 				 * 接 pwm 方波做自动测试时可以改成 0（方波没有抖动）。 */
 				debounce-ms = <20>;
+
+				/* 关键：绑定下面的引脚组。名字必须是 "default"，
+				 * 内核在 probe 前（really_probe → pinctrl_bind_pins）会先应用这个状态，
+				 * 把 GPIO3_A1 切成 GPIO 功能并打开内部上拉，然后才轮到驱动
+				 * 去 devm_gpiod_get()。所以顺序上一定不会"先读电平后配引脚"。 */
+				pinctrl-names = "default";
+				pinctrl-0 = <&gpio_key_pins>;
+			};
+		};
+	};
+
+	fragment@1 {
+		/* 目标是基准 dtb 里的 pinctrl 节点（/pinctrl，__symbols__ 里有 pinctrl 标签）。
+		 * 这种"往 pinctrl 里加引脚组"的写法 gpio3a1 工程已经用过。 */
+		target = <&pinctrl>;
+
+		__overlay__ {
+			/* 第一层：function 节点，名字随意，但同一 function 下的引脚组要靠它归类。
+			 * 瑞芯微 pinctrl 驱动强制要求这个两层结构：
+			 *   /pinctrl/function名/pins组名 { rockchip,pins = ...; };
+			 * 少一层（直接把组挂在 /pinctrl 下会解析失败）。 */
+			gpio-key {
+				/* 第二层：引脚组，被上面的 pinctrl-0 引用。
+				 * rockchip,pins 每个 cell 组四个值：
+				 *   <bank  pin  mux  config>
+				 *   bank   = 3            → GPIO3（RK3568 有 GPIO0~GPIO4）
+				 *   pin    = RK_PA1       → bank 内第 1 脚，即 GPIO3_A1
+				 *   mux    = RK_FUNC_GPIO → 复用成 GPIO（0 号功能），不用 i2s/uart 等复用
+				 *   config = &pcfg_pull_up → 开内部上拉。
+				 *            pcfg_pull_up 是基准 dtb 里 /pinctrl/pcfg-pull-up 的标签，
+				 *            dtc -@ 编 overlay 时会生成 __fixups__，加载时由 fdtoverlay/uboot 填 phandle。
+				 *
+				 * 上拉的作用：按键另一端接 GND，松开时靠上拉回到高电平，
+				 * 按下拉低——这样才有下降沿+上升沿两个边沿可检测。 */
+				gpio_key_pins: gpio-key-pins {
+					rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>;
+				};
 			};
 		};
 	};

@@ -2,41 +2,108 @@
 /*
  * tspi-rk3566-gpio-key.dts - 把按键节点直接烘进整颗板级 DTB（备用方案）
  *
- * 什么时候用：
- *   - 有板子但 U-Boot 的 overlays 机制不好使（版本不同、ubootEnv.txt 被改坏）；
- *   - 或者要把配置固化进固件，不想每次手动放 dtbo。
+ * 【方案定位说明】
+ *  这不是 DTBO overlay 设备树叠加文件，而是**完整板级设备树的扩展源文件**。
+ *  原理：#include 引入原厂基准板 dts，然后追加根节点 /{}，dtc 编译时自动合并根节点，
+ *  最终输出一整块完整 dtb，不需要 uboot 动态加载 overlay。
  *
- * 用法：make dtb 生成 out/tspi-rk3566-gpio-key.dtb，
- *       替换 boot.img 里的 dtb（或按 SDK 的方式重打包 boot.img）后烧写。
+ * 【适用场景】
+ *   - 板子 U-Boot overlay 机制异常：uboot 版本不兼容、ubootEnv.txt 配置损坏、dtbo 加载失败；
+ *   - 需求是固化硬件配置到固件，不想每次刷机后都手动配置 overlay；
+ *   - 量产固件，按键硬件固定，不需要动态切换外设。
  *
- * 写法和 overlay 的区别：
- *   1. 这里 **不能再写 /dts-v1/;**——那是"一颗完整设备树"的声明，
- *      而本文件通过 #include 把基准板级 dts 整颗包含进来，它自己就是完整树的一部分；
- *   2. 也不能写 /plugin/;（overlay 专用）；
- *   3. 直接在文件末尾再开一个 / { ... } 块追加节点：dtc 会把同名的根节点合并。
+ * 【编译与烧写流程】
+ *   在内核源码根目录执行 make dtb，生成 out/tspi-rk3566-gpio-key.dtb；
+ *   替换 boot.img 内的 dtb 分区/内部dtb，或者按SDK脚本重新打包 boot.img 后烧录。
  *
- * 包含进来的基准 dts 是 /build/sdk/kernel/arch/arm64/boot/dts/rockchip/
- * tspi-rk3566-user-v10-linux.dts，所以 make dtb 必须在内核源码存在时才能跑。
+ * 【和 overlay(.dtbo) 的核心语法差异（重点）】
+ *   1. 不能写 /dts-v1/; ：/dts-v1/ 是单颗独立完整DTS的头部声明；本文件依赖#include引入基准dts，基准dts已经声明过；
+ *   2. 不能写 /plugin/; ：/plugin/ 标记是给dtc识别【叠加overlay】专用标识，本方案是整树合并，不是叠加；
+ *   3. 追加节点方式：文件末尾新开 / { ... } 根节点块，dtc 遇到同名根节点会做节点合并，追加新子节点，不会覆盖原有板级配置；
+ *   4. &pinctrl 也是"就地补充"：基准 dts 里已经定义好 /pinctrl 节点和 pcfg_pull_up 等配置，
+ *      这里直接 &pinctrl { ... } 往里面加一个新的 function/pin group，dtc 合并时不会覆盖原有引脚组。
+ *
+ * 【基准依赖文件】
+ *  引入的基础板级DTS：
+ *      /build/sdk/kernel/arch/arm64/boot/dts/rockchip/tspi-rk3566-user-v10-linux.dts
+ *  编译前提：内核源码树完整，依赖的头文件、基准dts、rk3566芯片dtsi都存在。
  */
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/rockchip.h>
-
 #include "tspi-rk3566-user-v10-linux.dts"
 
+/*
+ * 引脚复用与电气属性配置区
+ *
+ * 这一段的语法和 overlay 里的 fragment@1 完全等价，区别只是：
+ *   - 整树方案里 &pinctrl 标签是"本地标签"（就在上面 include 进来的基准 dts 里定义），
+ *     dtc 直接解析成 phandle，不需要 __fixups__ 运行时修补；
+ *   - overlay 方案里 &pinctrl 是"外部标签"，靠基准 dtb 的 __symbols__ 在加载时修补。
+ *
+ * 作用：把 GPIO3_A1 复用成 GPIO 功能，并打开内部上拉。
+ *   - 没有上拉时，按键松开后引脚悬空/被默认下拉，电平不确定，
+ *     接 GND 的按键可能永远产生不了边沿；
+ *   - 有上拉，松开=高、按下=低，两个边沿都能被 GPIOLIB 的中断捕获。
+ *
+ * 层级结构（瑞芯微 pinctrl 驱动强制要求）：
+ *   &pinctrl/<function名>/<pin组名> { rockchip,pins = <bank pin mux config>; };
+ * 少一层会解析失败——这是 gpio3a1 工程踩过的坑。
+ */
+&pinctrl {
+    gpio-key {
+        gpio_key_pins: gpio-key-pins {
+            /*
+             * <bank pin mux config>
+             *   bank   = 3             GPIO3
+             *   pin    = RK_PA1        GPIO3_A1
+             *   mux    = RK_FUNC_GPIO  复用为 GPIO（0 号功能）
+             *   config = &pcfg_pull_up 内部上拉（基准 dts 里已定义的配置节点）
+             */
+            rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_up>;
+        };
+    };
+};
+
+/*
+ * 根节点追加区：dtc 会把这里面的子节点合并进上面 include 进来的基准设备树根节点
+ */
 / {
-	gpio_key: gpio-key {
-		compatible = "work,gpio-key";
-		status = "okay";
+    gpio_key: gpio-key {
+        compatible = "work,gpio-key";
+        status = "okay";
 
-		/* GPIO3_A1，低电平有效（杜邦线碰 GND = 按下） */
-		key-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
+        /*
+         * 按键GPIO属性
+         * &gpio3：引用rk3566 gpio3控制器（RK3566一共 GPIO0~GPIO4 5个GPIO bank）
+         * RK_PA1：GPIO3 bank下 A组第1脚，即 GPIO3_A1
+         * GPIO_ACTIVE_LOW：电平有效标志：低电平代表按键按下，高电平释放
+         * 硬件接法：按键一端接 GPIO3_A1，另一端直接接GND；内部上拉由上面的 &pinctrl 配置打开
+         * 按下 → GPIO拉低；松开 → 上拉为高
+         */
+        key-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
 
-		/* 上报 KEY_ENTER（28） */
-		linux,code = <KEY_ENTER>;
+        /*
+         * linux,code：Linux input子系统上报的按键扫描码
+         * KEY_ENTER 宏值等于28，内核input子系统收到后上报ENTER回车键事件
+         * 应用层 /dev/input/eventX 读到这个code，就识别成回车
+         */
+        linux,code = <KEY_ENTER>;
 
-		/* 软件消抖 20ms */
-		debounce-ms = <20>;
-	};
+        /*
+         * debounce-ms：硬件消抖延时，单位ms
+         * 机械按键按下/松开瞬间会有电平抖动（几ms~十几ms毛刺）
+         * 驱动检测到电平变化后，等待20ms再采样一次确认电平，避免误触发多次按键
+         * 20ms是机械按键常规推荐值
+         */
+        debounce-ms = <20>;
+
+        /*
+         * 绑定上面的引脚组：内核在 probe 之前（pinctrl_bind_pins）就会应用
+         * default 状态，先把 GPIO3_A1 配成 GPIO + 上拉，再交给驱动去 gpiod_get。
+         */
+        pinctrl-names = "default";
+        pinctrl-0 = <&gpio_key_pins>;
+    };
 };
