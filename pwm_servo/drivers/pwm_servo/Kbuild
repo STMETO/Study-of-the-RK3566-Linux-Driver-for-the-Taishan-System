@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# 只编一个模块：pwm_servo.ko
+obj-m := pwm_servo.o
