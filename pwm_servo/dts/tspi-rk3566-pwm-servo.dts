@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-pwm-servo.dts - 备用方案：一颗完整的板级 dts
+ *
+ * 【文件定位说明】
+ * 这是**完整板级设备树（Base DTS）**，不是设备树Overlay（plugin）。
+ * overlay 是动态叠加、uboot 通过 ubootEnv.txt 加载；
+ * 本文件直接 include 原厂/底板基础dts，把舵机PWM节点静态编译进dtb，适合：
+ * 1. 不方便配置 ubootEnv.txt 加载 overlay 的场景
+ * 2. 需要固件固化、出厂默认自带舵机驱动节点，不需要动态叠加
+ *
+ * 编译用法：make dtb 生成 out/tspi-rk3566-pwm-servo.dtb，
+ * 替换 boot.img 内对应的 dtb，重启内核即可识别节点。
+ *
+ * 重要语法约束：
+ * 不允许写 /dts-v1/; 和 /plugin/;
+ * /plugin/ 只属于 overlay；base dts 由被 include 的基础dts 提供 /dts-v1/ 和根节点基础定义
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+// 根节点 / 下新增自定义 pwm-servo 设备节点
+/ {
+    /*
+     * pwm_servo：节点标签（label）
+     * 内核驱动中可以通过 &pwm_servo 引用该节点；节点名称是 pwm-servo
+     */
+    pwm_servo: pwm-servo {
+        compatible = "work,pwm-servo";
+
+        /*
+         * pwms 属性：PWM资源引用，标准PWM绑定属性
+         * 格式：<&pwm控制器通道号 周期(ns) 极性>
+         * &pwm8：引用RK3566的第8路PWM控制器（RK3566一共有PWM0~PWM8）
+         * 0：PWM通道索引，pwm8只有单通道，固定0
+         * 20000000：PWM周期，单位 ns → 20ms
+         * 0：PWM极性标识：0=正常极性（高电平有效）；1=反极性
+         *
+         * 舵机标准：50Hz，周期20ms，正好对应 20,000,000 ns
+         */
+		// 单通道 PWM 控制器（PWM0~PWM8 绝大多数都是这种）：1 个控制器 = 1 个 PWM 输出通道，通道号固定写 0
+		// 多通道 PWM（比如有些 SOC 的 PWMIP，一个 IP 核输出多路独立 PWM）：1 个控制器，多个通道，通道号 0/1/2 依次选
+        pwms = <&pwm8 0 20000000 0>;
+
+        /*
+         * pwm-names：给PWM通道起名字，方便驱动代码通过名字查找PWM，不依赖下标
+         * 驱动内可用 devm_pwm_get(dev, "servo") 获取这个pwm，可读性更强
+         */
+        pwm-names = "servo";
+
+        /*
+         * min-pulse-ns：舵机最小高电平脉宽，单位 ns
+         * 500000 ns = 0.5ms
+         * 对应舵机最小角度（一般0°位置）
+         * 标准模拟舵机常见范围：0.5ms ~ 2.5ms
+         */
+        min-pulse-ns = <500000>;
+
+        /*
+         * max-pulse-ns：舵机最大高电平脉宽，单位 ns
+         * 2500000 ns = 2.5ms
+         * 对应舵机最大角度（一般180°位置）
+         * 驱动内部做限幅，防止输出超出舵机支持范围、烧坏舵机
+         */
+        max-pulse-ns = <2500000>;
+
+        /*
+         * default-frequency-hz：默认PWM输出频率，单位Hz
+         * 50Hz 是模拟舵机工业标准频率
+         * 驱动可以读取这个属性作为初始化频率；这里和 pwms 里20ms周期保持一致
+         */
+        default-frequency-hz = <50>;
+
+        /*
+         * status：节点状态
+         * "okay"：使能该设备，内核会尝试probe这个节点
+         * "disabled"：关闭，内核忽略该节点
+         */
+        status = "okay";
+    };
+};

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pwm_servo-overlay.dts - 在设备树里创建一个 pwm-servo 平台设备
+ *
+ * 这个 overlay 不做"硬件初始化"（PWM 控制器本身由 rockchip 的 pwm 驱动
+ * 管理），它只做两件事：
+ *   1. 在根节点下声明一个 pwm-servo 设备，告诉内核"这里有个用 PWM 的外设"；
+ *   2. 用 pwms 属性把 pwm8 绑定给它。
+ *
+ * 内核加载后：
+ *   - 设备树里 compatible = "work,pwm-servo" 的节点会被枚举成 platform_device
+ *   - 我们的 pwm_servo.ko 里的 of_match_table 匹配上，probe() 被调用
+ *   - probe() 里 devm_pwm_get() 根据 pwms 找到 pwm8 这个通道
+ *
+ * pwms = <&pwm8 0 20000000 0>;
+ *          ^     ^  ^         ^
+ *          |     |  |         └─ 极性：0 = 正常（高电平有效）
+ *          |     |  └─────────── 周期：20000000 ns = 20 ms，对应 50 Hz
+ *          |     └────────────── 通道号：pwm8 控制器只有 1 个通道，固定 0
+ *          └──────────────────── 控制器句柄：指向 pwm@fe6f0000
+ *
+ * 引脚：pwm8 的默认复用是 m0，对应 GPIO3_B1（rk3566 上电默认就是 m0，
+ *       板级 dts 里 &pwm8 { status = "okay" } 已经打开了控制器）。
+ *
+ * 想换引脚/换通道：改下面 pwms 里的 &pwm8，比如
+ *   &pwm9  -> GPIO3_B2
+ *   &pwm14 -> GPIO3_C4
+ * 注意 pwm15 被红外接收（remotectl）占用了，pwm14 的 m1 复用
+ * （GPIO4_C2）又被 spi3 的 CLK 占用，别选错。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			pwm_servo: pwm-servo {
+				compatible = "work,pwm-servo";
+
+				/* 绑定 pwm8 通道 0，周期 20ms（50Hz），正常极性 */
+				pwms = <&pwm8 0 20000000 0>;
+				pwm-names = "servo";
+
+				/* SG90 的脉宽范围：0 度 0.5ms，180 度 2.5ms */
+				min-pulse-ns = <500000>;
+				max-pulse-ns = <2500000>;
+
+				/* 驱动 probe 时的初始频率 */
+				default-frequency-hz = <50>;
+
+				status = "okay";
+			};
+		};
+	};
+};
