@@ -68,6 +68,11 @@ git push origin main
 
 每个工程占独立子目录 → 合并时改动路径不相交，**不会冲突**。
 
+> **小提示**：分支名和目录名同名，`git log gpio3a1` 会报
+> `ambiguous argument`。加 `heads/` 前缀即可：`git log heads/gpio3a1`、`git rev-list --count heads/gpio3a1`；
+> 或者用 `--` 明确后面是路径：`git log gpio3a1 -- gpio3a1/`。
+
+
 ## 推送
 
 远端：`git@github.com:STMETO/Study-of-the-RK3566-Linux-Driver-for-the-Taishan-System.git`
