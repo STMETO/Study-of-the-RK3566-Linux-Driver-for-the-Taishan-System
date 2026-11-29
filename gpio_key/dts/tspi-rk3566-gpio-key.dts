@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-gpio-key.dts - 把按键节点直接烘进整颗板级 DTB（备用方案）
+ *
+ * 什么时候用：
+ *   - 有板子但 U-Boot 的 overlays 机制不好使（版本不同、ubootEnv.txt 被改坏）；
+ *   - 或者要把配置固化进固件，不想每次手动放 dtbo。
+ *
+ * 用法：make dtb 生成 out/tspi-rk3566-gpio-key.dtb，
+ *       替换 boot.img 里的 dtb（或按 SDK 的方式重打包 boot.img）后烧写。
+ *
+ * 写法和 overlay 的区别：
+ *   1. 这里 **不能再写 /dts-v1/;**——那是"一颗完整设备树"的声明，
+ *      而本文件通过 #include 把基准板级 dts 整颗包含进来，它自己就是完整树的一部分；
+ *   2. 也不能写 /plugin/;（overlay 专用）；
+ *   3. 直接在文件末尾再开一个 / { ... } 块追加节点：dtc 会把同名的根节点合并。
+ *
+ * 包含进来的基准 dts 是 /build/sdk/kernel/arch/arm64/boot/dts/rockchip/
+ * tspi-rk3566-user-v10-linux.dts，所以 make dtb 必须在内核源码存在时才能跑。
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	gpio_key: gpio-key {
+		compatible = "work,gpio-key";
+		status = "okay";
+
+		/* GPIO3_A1，低电平有效（杜邦线碰 GND = 按下） */
+		key-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
+
+		/* 上报 KEY_ENTER（28） */
+		linux,code = <KEY_ENTER>;
+
+		/* 软件消抖 20ms */
+		debounce-ms = <20>;
+	};
+};
