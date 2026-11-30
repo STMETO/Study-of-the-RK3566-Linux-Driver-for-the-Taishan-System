@@ -204,57 +204,78 @@ static s32 vadc_wave_value(struct vadc_dev *priv, unsigned int ch)
 /* ------------------------------------------------------------------------- */
 
 /*
- * 描述一个 ADC 通道。IIO 核心根据这些字段自动生成 sysfs 文件名：
- *   .type = IIO_VOLTAGE, .channel = 0, .indexed = 1
- *     → in_voltage0_raw / in_voltage0_scale
+ * 宏 VADC_CHAN：快速生成一路 ADC 输入通道的 struct iio_chan_spec
+ * IIO 框架依靠这个结构体自动生成 sysfs 文件：
+ *   .type = IIO_VOLTAGE, .channel = N, .indexed = 1
+ *       → 自动生成：in_voltageN_raw、in_voltageN_scale
  *
- * .scan_type 决定缓冲里数据怎么排：
- *   sign='u' 无符号、realbits=12 有效位、storagebits=16 存储占 2 字节
- *   （真实 ADC 也常这样：12 位数据放在 16 位寄存器里）
+ * scan_type 专门用于【triggered buffer 连续采集模式】，规定数据在环形buffer里的内存布局：
+ *   sign='u'        无符号数
+ *   realbits=12     有效数据位宽12bit（对应我们虚拟ADC 0~4095）
+ *   storagebits=16  在buffer里每条样本占用16bit（2字节），高位补0；很多真实硬件也是12bit数据放在16bit寄存器
+ *   shift=0        数据不需要移位
+ *   endianness=IIO_LE 小端序（ARM、x86默认小端）
  */
-#define VADC_CHAN(_idx) {						\
-	.type = IIO_VOLTAGE,						\
-	.indexed = 1,							\
-	.channel = (_idx),						\
-	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |			\
-			      BIT(IIO_CHAN_INFO_SCALE),			\
-	.scan_index = (_idx),						\
-	.scan_type = {							\
-		.sign = 'u',						\
-		.realbits = 12,						\
-		.storagebits = 16,					\
-		.shift = 0,						\
-		.endianness = IIO_LE,					\
-	},								\
+ #define VADC_CHAN(_idx) {                              \
+    .type = IIO_VOLTAGE,                               \
+    /* indexed=1：启用通道编号，文件名带上数字，如 in_voltage0_raw */ \
+    .indexed = 1,                                      \
+    /* 通道编号，决定sysfs文件名里的数字X */ \
+    .channel = (_idx),                                 \
+    /* info_mask_separate：该通道独立支持的标准属性，每个通道单独一份 */ \
+    /* BIT(IIO_CHAN_INFO_RAW)  → 支持 xxx_raw 原始值 */ \
+    /* BIT(IIO_CHAN_INFO_SCALE) → 支持 xxx_scale 缩放系数 */ \
+    .info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |      \
+                          BIT(IIO_CHAN_INFO_SCALE),    \
+    /* scan_index：扫描序号，决定在buffer一帧数据里的排列顺序；>=0 代表会加入扫描buffer */ \
+    .scan_index = (_idx),                              \
+    .scan_type = {                                     \
+        .sign = 'u',        /* 'u' unsigned无符号；'s' signed有符号 */ \
+        .realbits = 12,     /* 有效数据bit：12bit，范围0~4095 */ \
+        .storagebits = 16,  /* buffer存储占用bit：占16bit(2字节) */ \
+        .shift = 0,         /* 原始数据不需要左右移位 */ \
+        .endianness = IIO_LE, /* 小端存储 */ \
+    },                                                  \
 }
 
+/*
+ * vadc_channels[]：IIO通道描述数组，一次性定义全部通道
+ * 包含4路ADC输入通道 + 1路DAC输出通道
+ */
 static const struct iio_chan_spec vadc_channels[] = {
-	VADC_CHAN(0),
-	VADC_CHAN(1),
-	VADC_CHAN(2),
-	VADC_CHAN(3),
-	/*
-	 * DAC 通道：output = 1 表示"输出通道"，sysfs 名字变成 out_voltage0_raw。
-	 * 输出通道不会进 scan 缓冲，所以 scan_index 必须给 -1。
-	 * 它和 ADC 通道共用 .type = IIO_VOLTAGE，IIO 靠 output 标志区分方向。
-	 */
-	{
-		.type = IIO_VOLTAGE,
-		.output = 1,
-		.indexed = 1,
-		.channel = 0,
-		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
-				      BIT(IIO_CHAN_INFO_SCALE),
-		.scan_index = -1,
-		.scan_type = {
-			.sign = 'u',
-			.realbits = 12,
-			.storagebits = 16,
-			.shift = 0,
-			.endianness = IIO_LE,
-		},
-	},
+    VADC_CHAN(0),
+    VADC_CHAN(1),
+    VADC_CHAN(2),
+    VADC_CHAN(3),
+    /*
+     * 下面这一条是 DAC 输出通道
+     * output = 1：标记为输出通道，IIO命名规则切换为 out_voltage0_raw
+     * 输入通道 output=0（默认不写就是0）
+     *
+     * 重点：DAC输出通道不参与trigger自动采样、不进扫描buffer
+     * 所以 scan_index = -1，IIO看到scan_index=-1就不会把它放进扫描序列
+     *
+     * 虽然type同样是IIO_VOLTAGE，IIO靠 output 标志区分输入ADC / 输出DAC
+     * 同样支持 raw、scale 属性，走 read_raw/write_raw
+     */
+    {
+        .type = IIO_VOLTAGE,
+        .output = 1,
+        .indexed = 1,
+        .channel = 0,
+        .info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
+                              BIT(IIO_CHAN_INFO_SCALE),
+        .scan_index = -1,
+        .scan_type = {
+            .sign = 'u',
+            .realbits = 12,
+            .storagebits = 16,
+            .shift = 0,
+            .endianness = IIO_LE,
+        },
+    },
 };
+
 
 /* ------------------------------------------------------------------------- */
 /* read_raw / write_raw：IIO 的"寄存器访问"入口                              */
@@ -438,12 +459,49 @@ static ssize_t vadc_channel_count_show(struct device *dev,
 	return sysfs_emit(buf, "%d\n", VADC_NUM_CHANNELS);
 }
 
-static IIO_DEVICE_ATTR(waveform, 0644, vadc_waveform_show, vadc_waveform_store, 0);
-static IIO_DEVICE_ATTR(wave_freq_mhz, 0644, vadc_wave_freq_show, vadc_wave_freq_store, 0);
-static IIO_DEVICE_ATTR(sample_rate_hz, 0644, vadc_sample_rate_show, vadc_sample_rate_store, 0);
-static IIO_DEVICE_ATTR(dac_mv, 0444, vadc_dac_mv_show, NULL, 0);
-static IIO_DEVICE_ATTR(channel_count, 0444, vadc_channel_count_show, NULL, 0);
+/*
+ * IIO_DEVICE_ATTR 是 IIO 子系统封装的宏，用来快速创建一个 IIO 设备自定义 sysfs 属性
+ * 原型：IIO_DEVICE_ATTR(_name, _mode, _show, _store, _priv)
+ * 参数说明：
+ *   _name：sysfs 文件名字
+ *   _mode：文件权限，和chmod一致
+ *   _show：读回调函数，cat 这个文件时执行；传NULL代表不可读
+ *   _store：写回调函数，echo 写入这个文件时执行；传NULL代表不可写
+ *   _priv：私有参数，这里填0不用
+ * 宏展开后会自动生成变量：iio_dev_attr_xxx，后续加到属性数组里
+ */
 
+/* waveform：0644 可读可写
+ * cat waveform → vadc_waveform_show
+ * echo "sin" > waveform → vadc_waveform_store，用来切换波形类型（正弦/方波/三角波等）
+ */
+ static IIO_DEVICE_ATTR(waveform, 0644, vadc_waveform_show, vadc_waveform_store, 0);
+
+ /* wave_freq_mhz：波形频率，可读可写，单位MHz
+  * 控制虚拟波形本身的振荡频率，区别于采样率 sample_rate_hz
+  * 采样率：多久采一次样；波形频率：信号本身快慢
+  */
+ static IIO_DEVICE_ATTR(wave_freq_mhz, 0644, vadc_wave_freq_show, vadc_wave_freq_store, 0);
+ 
+ /* sample_rate_hz：采样频率，可读可写，单位Hz
+  * 控制trigger节拍，也就是hrtimer多久触发一次采样
+  * 注意：这是【自定义属性】，不是IIO标准sampling_frequency；标准sampling_frequency走read_raw/write_raw
+  */
+ static IIO_DEVICE_ATTR(sample_rate_hz, 0644, vadc_sample_rate_show, vadc_sample_rate_store, 0);
+ 
+ /* dac_mv：DAC输出电压，0444只读，只有show，store=NULL，不能写
+  * cat dac_mv 查看当前DAC通道换算后的毫伏值
+  */
+ static IIO_DEVICE_ATTR(dac_mv, 0444, vadc_dac_mv_show, NULL, 0);
+ 
+ /* channel_count：通道总数，只读，0444，查看一共有多少路ADC通道 */
+ static IIO_DEVICE_ATTR(channel_count, 0444, vadc_channel_count_show, NULL, 0);
+ 
+ /*
+  * vadc_attributes[]：属性指针数组，收集上面所有自定义属性
+  * 每个元素取 &iio_dev_attr_xxx.dev_attr.attr，这是宏自动生成的属性结构体成员
+  * 数组末尾必须用 NULL 作为哨兵，标记数组结束
+  */
 static struct attribute *vadc_attributes[] = {
 	&iio_dev_attr_waveform.dev_attr.attr,
 	&iio_dev_attr_wave_freq_mhz.dev_attr.attr,
@@ -452,52 +510,112 @@ static struct attribute *vadc_attributes[] = {
 	&iio_dev_attr_channel_count.dev_attr.attr,
 	NULL,
 };
-
+ 
+ /*
+  * attribute_group：属性组，把一批属性打包成一组
+  * .attrs 指向上面的属性数组
+  * 这个 group 赋值给 indio_dev->info->attrs，注册给IIO设备
+  * 注册成功后，在 /sys/bus/iio/devices/iio:deviceX/ 下多出这些文件：
+  *   waveform、wave_freq_mhz、sample_rate_hz、dac_mv、channel_count
+  */
 static const struct attribute_group vadc_attribute_group = {
 	.attrs = vadc_attributes,
 };
+ 
 
-static const struct iio_info vadc_info = {
-	.read_raw = vadc_read_raw,
-	.write_raw = vadc_write_raw,
-	.attrs = &vadc_attribute_group,
+/*
+ * struct iio_info：IIO设备的回调与扩展属性集合，是indio_dev->info指向的结构体
+ * 框架通过这个结构体，找到读原始值、写原始值、读取自定义属性的钩子函数
+ * 全部const修饰，运行时只读，符合内核编码规范
+ */
+ static const struct iio_info vadc_info = {
+    // .read_raw：【单点读回调，对应 INDIO_DIRECT_MODE】
+    // 用户执行 cat /sys/bus/iio/devices/iio:device0/in_voltageX_raw 时触发
+	// IIO 框架自动生成的标准 sysfs 文件名
+    // 我们在这里计算并返回对应通道当前时刻的波形raw采样值
+    .read_raw = vadc_read_raw,
+
+    // .write_raw：写raw回调，用来接收用户写入的配置参数
+    // 比如用户通过sysfs修改采样率sample_rate、波形频率等
+    // 对应 echo 1000 > /sys/bus/iio/devices/iio:device0/sampling_frequency
+    .write_raw = vadc_write_raw,
+
+    // .attrs：自定义属性组，挂载额外的sysfs文件
+    // 标准IIO属性（in_voltageX_raw）由iio框架自动生成；
+    // 这里放我们自己新增的控制属性，例如波形频率、相位控制等
+    .attrs = &vadc_attribute_group,
 };
+
 
 /* ------------------------------------------------------------------------- */
 /* 触发源 + 缓冲：把"定时采样"接到 IIO 的 /dev/iio:deviceN 上                 */
 /* ------------------------------------------------------------------------- */
 
 /*
- * 定时器回调（硬中断上下文）：按采样周期把 trigger 踢一脚。
- * 真实硬件里，这一脚是 ADC 的"转换完成中断"。
+ * 函数：vadc_timer_fn
+ * 所属上下文：hrtimer 高精度定时器回调 →【硬中断上下文】
+ * 作用：模拟ADC转换完成中断，定时触发IIO trigger，启动一次采样
+ * 类比真实硬件：ADC硬件转换结束后，产生ADC中断，在中断服务函数里通知IIO框架来取采样数据
+ * 返回值类型：enum hrtimer_restart，用来告诉内核这个高精度定时器是否要继续循环
  */
 static enum hrtimer_restart vadc_timer_fn(struct hrtimer *timer)
 {
+	// container_of：通过结构体成员timer的地址，反向拿到整个vadc_dev私有设备结构体首地址
+	// 原理：已知成员在结构体里的偏移，回推父结构体指针，内核驱动经典写法
 	struct vadc_dev *priv = container_of(timer, struct vadc_dev, timer);
 
+	// hrtimer_forward_now：把定时器的到期时间，从【当前时刻】往后推进一个采样周期 priv->period
+	// 不是直接设置下一次超时，是基于当前时间顺延；适合周期性采样，避免多次调度累积相位漂移
+	// priv->period 就是我们在probe里设置的ktime_t，由 sample_rate_hz 计算而来（1/采样率）
 	hrtimer_forward_now(timer, priv->period);
+
+	// iio_trigger_poll：IIO trigger 核心API，触发一次trigger事件
+	// 调用之后，IIO框架会去执行这个trigger绑定的消费函数，也就是我们注册的 vadc_trigger_handler
+	// 对应我们代码里 iio_triggered_buffer_setup 注册的回调，进而去采集通道数据、打包、送入buffer(kfifo)
+	// 一句话：通知IIO：“现在到采样点了，来读ADC数据！”
 	iio_trigger_poll(priv->trig);
 
+	// HRTIMER_RESTART：返回这个枚举值，告诉内核hrtimer：本次回调执行完毕，定时器需要继续周期性运行
+	// 如果返回 HRTIMER_NORESTART，定时器就只跑一次，不再继续触发
 	return HRTIMER_RESTART;
 }
+ 
 
 /*
- * IIO 核心在 buffer/enable 写 1/0 时会调用它，用来真正启停采样。
- * 注意：这里在 process context，可以安全地 hrtimer_start/cancel。
+ * 回调函数：vadc_trigger_set_state
+ * 归属：iio_trigger_ops 里面的 .set_state 钩子
+ * 触发时机：用户态修改 buffer/enable 文件（写1或者写0），IIO框架自动调用
+ * 参数 trig：当前这个软件trigger对象指针
+ * 参数 state：true=开启采集；false=停止采集
+ * 上下文：进程上下文（process context），可以调用 hrtimer_start / hrtimer_cancel，允许使用mutex等
+ * 作用：控制节拍源（高精度定时器）的启停，也就是控制整个连续采样流的开关
  */
 static int vadc_trigger_set_state(struct iio_trigger *trig, bool state)
 {
+	// 从trigger对象上取出之前 iio_trigger_set_drvdata 绑定的 iio_dev
 	struct iio_dev *indio_dev = iio_trigger_get_drvdata(trig);
+	// iio_priv：从iio_dev反向拿到我们自定义的私有设备结构体 vadc_dev
+	// 这是IIO标准写法：iio_dev分配时附带一块私有内存，存放驱动自己的状态
 	struct vadc_dev *priv = iio_priv(indio_dev);
 
-	if (state)
+	if (state) {
+		// state == true：用户打开buffer采集，启动高精度定时器
+		// &priv->timer：定时器实例
+		// priv->period：定时周期（ktime_t，由采样率换算：1/sample_rate）
+		// HRTIMER_MODE_REL_HARD：相对时间模式 + 硬模式（高精度，尽量不漂移）
+		// 启动之后，时间到就进入 vadc_timer_fn 定时器回调
 		hrtimer_start(&priv->timer, priv->period, HRTIMER_MODE_REL_HARD);
-	else
+	} else {
+		// state == false：用户关闭buffer采集，取消定时器
+		// hrtimer_cancel：阻塞等待定时器回调（如果正在执行）执行完毕，再销毁定时器
+		// 保证不会出现“定时器回调正在跑、驱动资源已经释放”的竞态
 		hrtimer_cancel(&priv->timer);
+	}
 
 	return 0;
 }
-
+ 
+// trigger（`struct iio_trigger`）是一个独立的内核对象，代表一个【采样事件源】
 static const struct iio_trigger_ops vadc_trigger_ops = {
 	.set_trigger_state = vadc_trigger_set_state,
 };
@@ -552,11 +670,25 @@ static int vadc_probe(struct platform_device *pdev)
 	u32 val;
 	int ret, i;
 
+	/*
+	* devm_iio_device_alloc：IIO框架接口，分配一个 struct iio_dev（IIO设备核心对象）
+	* 第一个参数 dev：父设备，开启 devm 托管；设备移除时内核自动释放这块内存，无需手动 iio_device_free
+	* 第二个参数 sizeof(*priv)：额外附带分配一块私有内存，大小等于我们自定义的 struct vadc_dev
+	* 这块私有内存紧跟在 iio_dev 结构体后面，是IIO驱动标准的私有数据存放方案
+	* 返回值：成功返回 iio_dev 指针；失败返回 NULL
+	*/
 	indio_dev = devm_iio_device_alloc(dev, sizeof(*priv));
 	if (!indio_dev)
-		return -ENOMEM;
-
+		return -ENOMEM;  // 分配失败，返回内存不足错误码
+	
+	/*
+	* iio_priv()：IIO提供的宏，从 iio_dev 指针，拿到紧跟在它后面的私有内存首地址（也就是 vadc_dev）
+	* 原理：iio_dev 分配的时候尾部追加了 sizeof(*priv) 内存，iio_priv 就是做地址偏移
+	* 后续所有驱动状态、定时器、trigger、波形参数都存在 priv 里面
+	* 注意：顺序不能反，必须先 alloc iio_dev，再调用 iio_priv 拿 priv
+	*/
 	priv = iio_priv(indio_dev);
+ 
 	mutex_init(&priv->lock);
 
 	/* ---------- 1. 默认参数，然后被设备树覆盖 ---------- */
@@ -567,6 +699,8 @@ static int vadc_probe(struct platform_device *pdev)
 	priv->dac_raw = 0;
 
 	/* 4 个通道相位均匀错开 90°，让 4 路数据看起来不一样 */
+	// 整个正弦周期 0~360°，用 0～1023 这 1024 个刻度来表示（相位计数值，一圈 = 1024）
+	// 1024 / 4 = 256 = 90°
 	for (i = 0; i < VADC_NUM_CHANNELS; i++)
 		priv->phase[i] = i * (1024 / VADC_NUM_CHANNELS);
 
@@ -589,25 +723,81 @@ static int vadc_probe(struct platform_device *pdev)
 		}
 	}
 
+	/*
+	* NSEC_PER_SEC：内核宏，代表1秒对应的纳秒数 = 1000000000
+	* priv->sample_rate_hz：采样率，单位 Hz（每秒多少次采样）
+	* NSEC_PER_SEC / priv->sample_rate_hz：计算单次采样间隔，单位【纳秒】
+	* ns_to_ktime：把纳秒数值，转换成内核ktime_t高精度时间类型
+	* 结果存入 priv->period，作为hrtimer的定时周期
+	*
+	* 举例：sample_rate_hz = 1000 → 1000000000 / 1000 = 1000000ns = 1ms，每1ms触发一次采样
+	*/
 	priv->period = ns_to_ktime(NSEC_PER_SEC / priv->sample_rate_hz);
 
+
 	/* ---------- 2. 填 IIO 设备的"身份证" ---------- */
+	// 设置设备名称，出现在 /sys/bus/iio/devices/ 目录，例如 vadc
 	indio_dev->name = VADC_DEVICE_NAME;
+
+	// 指向 iio_info 结构体，里面存放 read_raw/write_raw 等回调函数
+	// 当用户读取 sysfs 通道值、scale、offset 等属性时，IIO框架会调用这里注册的钩子
 	indio_dev->info = &vadc_info;
+
+	// 声明该IIO设备支持的工作模式
+	// INDIO_DIRECT_MODE：支持直接读模式，用户可以直接 cat /sys/.../in_voltageX_raw 单点采样
+	// INDIO_BUFFER_TRIGGERED：支持trigger驱动的buffer连续采集模式（就是我们hrtimer+trigger这套连续采样）
 	indio_dev->modes = INDIO_DIRECT_MODE | INDIO_BUFFER_TRIGGERED;
+
+	// 通道数组：定义所有ADC通道（通道编号、类型、索引、是否在扫描buffer里、scale、offset等）
 	indio_dev->channels = vadc_channels;
+
+	// 通道数量：ARRAY_SIZE 是内核宏，自动计算数组元素个数，避免硬编码数字
 	indio_dev->num_channels = ARRAY_SIZE(vadc_channels);
 
+
 	/* ---------- 3. 自带的定时触发源 ---------- */
+	/*
+	* hrtimer_init：初始化高精度定时器对象
+	* 参数1：&priv->timer，我们私有结构体里的hrtimer实例
+	* 参数2：CLOCK_MONOTONIC：使用单调时钟
+	*        特点：从系统开机开始单向递增，不受NTP校时、系统时间修改影响，做周期性采样首选
+	* 参数3：HRTIMER_MODE_REL_HARD：初始化模式标记
+	*        REL = relative 相对时间；HARD = 硬高精度模式，内核尽量保证准时
+	*/
 	hrtimer_init(&priv->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
+	/*
+	* 给定时器挂载到期回调函数
+	* 当定时器超时那一刻，内核自动调用 vadc_timer_fn（中断上下文）
+	*/
 	priv->timer.function = vadc_timer_fn;
+ 
 
 	priv->trig = devm_iio_trigger_alloc(dev, "%s-trigger", VADC_DEVICE_NAME);
 	if (!priv->trig)
 		return -ENOMEM;
 
+	/*
+	* iio_trigger_set_drvdata：给trigger对象挂载私有附属数据
+	* 第一个参数 priv->trig：我们自建的软件trigger实例
+	* 第二个参数 indio_dev：我们的IIO设备核心对象
+	* 作用：把 iio_dev 指针存到 trigger 的drvdata域，建立指针关联
+	* 后续在 trigger 的回调函数（vadc_trigger_set_state）中，
+	* 调用 iio_trigger_get_drvdata(trig) 就可以反向取出 indio_dev，再用 iio_priv() 拿到priv
+	* 注意：这只是【指针挂靠】，不是框架层面的绑定，只是给驱动回调传参用
+	*/
 	iio_trigger_set_drvdata(priv->trig, indio_dev);
+
+	/*
+	* priv->trig->ops：给trigger挂载操作函数表 struct iio_trigger_ops
+	* vadc_trigger_ops 里面核心是 .set_state 回调
+	* 含义：IIO框架对这个trigger执行启用/关闭操作时，调用我们注册的vadc_trigger_set_state
+	* 用户态写 buffer/enable=1 / 0 → IIO框架调用 set_state，在这里启停hrtimer节拍源
+	* 这是告诉IIO框架：这个trigger“被使能、被禁用”的时候，该执行什么驱动逻辑
+	*/
+	// 用户态绑定：echo vadc-trigger > trigger/current_trigger
+	// 这一步才是告诉 IIO：这个 iio_dev，以后就听这个 trigger 的节拍
 	priv->trig->ops = &vadc_trigger_ops;
+ 
 
 	ret = devm_iio_trigger_register(dev, priv->trig);
 	if (ret)
@@ -617,9 +807,29 @@ static int vadc_probe(struct platform_device *pdev)
 	indio_dev->trig = iio_trigger_get(priv->trig);
 
 	/* ---------- 4. 注册缓冲（kfifo + /dev/iio:deviceN） ---------- */
+	/*
+	* devm_iio_triggered_buffer_setup：IIO 框架封装好的【触发式buffer】一站式注册函数
+	* 专门用于：由 trigger 驱动采样、数据存入IIO环形buffer的场景，是ADC类驱动最常用接口
+	* 参数说明：
+	*  dev：父设备指针，用于devm资源托管，remove时自动释放，不用手动调用清理函数
+	*  indio_dev：我们的iio_dev实例
+	*  第3个参数：上半部（top half，中断上下文回调）
+	*  第4个参数：下半部（bottom half，线程上下文回调，业务采集逻辑放这里）
+	*  第5个参数：自定义私有数据，传给这两个回调，这里传NULL
+	* 返回值ret：0成功，负数错误码
+	*/
+	/*
+	trigger事件到来（iio_trigger_poll）
+    → IIO框架自动调用【上半部 top half】：iio_pollfunc_store_time
+        （中断上下文，只干一件事：记录高精度时间戳，放到 pollfunc 结构体里）
+    → 框架调度workqueue，切到线程上下文
+        → 调用【下半部 bottom half】：vadc_trigger_handler
+            这里就是你写业务的地方：读取通道、组装一帧样本、调用 iio_push_to_buffers_with_timestamp() 把数据送入IIO环形buffer
+	*/
 	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,
-					      iio_pollfunc_store_time,
-					      vadc_trigger_handler, NULL);
+		iio_pollfunc_store_time,
+		vadc_trigger_handler, NULL);
+
 	if (ret)
 		return dev_err_probe(dev, ret, "注册 IIO 缓冲失败\n");
 
