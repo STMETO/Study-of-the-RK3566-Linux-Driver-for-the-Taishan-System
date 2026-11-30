@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# vadc 的 Kbuild：告诉内核"要编一个叫 vadc.ko 的模块"
+#
+# 文件名 vadc.o 由模块名决定，Makefile 会把 vadc.c 和 Kbuild 一起拷进临时
+# staging 目录再编译，所以这里不用写路径。
+obj-m := vadc.o
