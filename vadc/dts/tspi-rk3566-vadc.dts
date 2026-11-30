@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-vadc.dts - 整颗板级设备树（备用方案）
+ *
+ * 用法：make dtb 生成 out/tspi-rk3566-vadc.dtb，替换 boot.img 里的 dtb。
+ * 平时用 overlay（make + set_overlay.sh）就够了，不必动整颗 dts。
+ *
+ * 注意：这里是通过 #include 把板级 dts 整个包含进来，所以文件里不能再写
+ * 第二份 /dts-v1/;——那样 dtc 会报 "Duplicate /dts-v1/ directive"。
+ * 追加的节点直接写在 / { ... }; 里，会被合并进根节点。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	vadc: vadc {
+		compatible = "work,vadc";
+		status = "okay";
+
+		vref-mv = <1800>;
+		sample-rate-hz = <100>;
+		waveform = "sine";
+		wave-freq-mhz = <1000>;
+	};
+};
