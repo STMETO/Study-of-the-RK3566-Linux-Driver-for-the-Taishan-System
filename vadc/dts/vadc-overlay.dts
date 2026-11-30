@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * vadc-overlay.dts - 往板子根节点挂一个"虚拟 ADC/DAC"平台设备
+ *
+ * 为什么用 target-path = "/" 而不是 &xxx 标签：
+ *   本驱动是纯平台设备，不挂在 I2C/SPI 这类总线上，也就没有对应的
+ *   控制器节点可引用。它只需要根节点下有一个 compatible = "work,vadc"
+ *   的节点，platform_bus 就会自动为它创建设备并调用驱动 probe()。
+ *   这样 overlay 不依赖基准 dtb 里任何标签（__symbols__），更稳。
+ *
+ * 注意：overlay 里不能出现 /dts-v1/ 之外的第二份板级 dts，也不写 reg，
+ * 否则 dtc 会报 unit_address_vs_reg 警告，platform 也会去解析不存在的地址。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名就叫 vadc（不带 @地址），与驱动 platform_driver
+			 * 的 .name = "vadc" 同名；但真正决定匹配的是 compatible。
+			 */
+			vadc: vadc {
+				compatible = "work,vadc";
+				status = "okay";
+
+				/* 参考电压（mV）：scale = vref-mv / 4096 */
+				vref-mv = <1800>;
+
+				/* 缓冲模式默认采样率，范围 1~10000 Hz */
+				sample-rate-hz = <100>;
+
+				/* 波形：const / sine / triangle / sawtooth / square / noise */
+				waveform = "sine";
+
+				/*
+				 * 波形频率，单位毫赫兹：1000 = 1 Hz，
+				 * 可调范围 1~1000000（0.001 Hz ~ 1000 Hz）。
+				 * 用 mHz 而不是 Hz，是为了不用浮点也能表达小数频率。
+				 */
+				wave-freq-mhz = <1000>;
+			};
+		};
+	};
+};
