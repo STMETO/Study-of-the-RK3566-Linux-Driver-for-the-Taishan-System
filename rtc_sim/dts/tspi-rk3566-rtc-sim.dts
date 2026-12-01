@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-rtc-sim.dts - 整颗板级 DTS（备用方案）
+ *
+ * 正常情况下用 rtc_sim-overlay.dts + /boot/ubootEnv.txt 的 overlays= 机制就够了。
+ * 但有些场景（比如你要直接替换 boot.img 里的 dtb、或者排查 overlay 没生效）
+ * 需要一颗"从零编译、已经包含本节点"的完整 dtb，就用这个文件。
+ *
+ * 注意两点：
+ *   1. 这里不能再写 /dts-v1/，因为 base dts 里已经有了；重复会报
+ *      "syntax error"；
+ *   2. /plugin/ 也不能写——整颗 dts 是"真实设备树"，不是 overlay。
+ *
+ * 板级 base dts 用 #include 包含进来，内容由 cpp 展开（Makefile 传了 -I 路径）。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/*
+ * 在根节点下追加与 overlay 里完全一致的平台设备节点。
+ * 为什么可以直接写 &{/}？因为 base dts 已经定义了根节点，这里只是往里加子节点。
+ */
+/ {
+	rtc_sim: rtc-sim {
+		compatible = "work,rtc-sim";
+		status = "okay";
+	};
+};
