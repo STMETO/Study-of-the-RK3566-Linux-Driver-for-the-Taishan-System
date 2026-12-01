@@ -1,0 +1,9 @@
+# 构建产物
+/out/
+/build/
+
+# clangd 编译数据库（用 make compdb 重新生成，不入库）
+compile_commands.json
+
+# 编辑器 / 工具缓存
+.cache/
