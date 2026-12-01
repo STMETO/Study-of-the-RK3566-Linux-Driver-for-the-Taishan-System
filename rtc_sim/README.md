@@ -321,3 +321,13 @@ make compdb        # 生成 compile_commands.json
 生成后 VSCode 里执行 `clangd: Restart language server`，
 `rtc_sim.c` / `rtc_sim_cli.c` 里的 `rtc_class_ops`、`rtc_update_irq` 等
 都能跳转到 `/build/sdk/kernel` 的头文件。
+
+> **跳转失效时先看这里**：`compile_commands.json` 被 `.gitignore` 忽略，
+> 所以「重新 clone / 重新 checkout / 删过工程目录」之后它就不存在了，
+> clangd 只能用启发式解析。此时 `#include "rtc_sim_uapi.h"`、`RTC_SIM_CLASS_DIR`
+> 这类东西跳不动——因为头文件在 `include/`，而 `.c` 在 `drivers/rtc_sim/`，
+> 没有 `-I include` 就找不到它。
+>
+> 解决方法：`make compdb`，然后 VSCode 里 `clangd: Restart language server`。
+> 判断标准：`clangd --check=drivers/rtc_sim/rtc_sim.c` 应该输出
+> `Loaded compilation database from .../compile_commands.json`。
