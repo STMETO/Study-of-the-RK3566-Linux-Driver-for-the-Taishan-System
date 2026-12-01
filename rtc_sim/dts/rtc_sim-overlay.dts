@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * rtc_sim-overlay.dts - 给 rtc_sim 驱动用的设备树 overlay
+ *
+ * 和前面几个工程的 overlay 比，这个文件异常"干净"：
+ *   - 没有 reg：设备不挂在任何总线上（I2C/SPI/平台 MMIO 都不沾）
+ *   - 没有 pinctrl-0：不占任何引脚
+ *   - 没有 interrupts：不接任何中断线，闹钟是 hrtimer 模拟的
+ *   - 没有 clocks：时间源是内核的单调时钟
+ *
+ * 它唯一的作用就是让内核在启动时创建一个 platform_device，名字和
+ * compatible 与驱动里的 of_match_table 对上，从而触发 probe()。
+ *
+ * 换句话说：
+ *   真正的 GPIO 按键要靠 pinctrl + interrupts 描述"硬件接在哪"，
+ *   这个虚拟 RTC 一个硬件都不接，所以设备树里"什么都没写"才是正确的。
+ *
+ * 编译方式（Makefile 里已封装）：
+ *   gcc -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
+ *       -I<kernel>/include -I<kernel>/arch/arm64/boot/dts/rockchip \
+ *       rtc_sim-overlay.dts -o /tmp/rtc_sim-overlay.dts
+ *   dtc -@ -I dts -O dtb -o rtc_sim.dtbo /tmp/rtc_sim-overlay.dts
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	/*
+	 * fragment@0：往根节点 "/" 下加一个平台设备节点。
+	 *
+	 * 为什么不写成 &i2c2 { ... } 那种？
+	 * 因为 rtc_sim 不在 I2C 总线上，没有父总线节点可以引用，
+	 * 只能直接挂在根节点下当 platform_device。
+	 */
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名 rtc-sim：
+			 *   - platform 设备名取节点名（去掉 @地址），所以设备会是
+			 *     /sys/devices/platform/rtc-sim
+			 *   - 驱动 platform_driver.name = "rtc-sim"，两者对上才会 probe
+			 *
+			 * compatible 必须与驱动 of_match_table 里的 "work,rtc-sim" 完全一致。
+			 */
+			rtc_sim: rtc-sim {
+				compatible = "work,rtc-sim";
+				status = "okay";
+			};
+		};
+	};
+};

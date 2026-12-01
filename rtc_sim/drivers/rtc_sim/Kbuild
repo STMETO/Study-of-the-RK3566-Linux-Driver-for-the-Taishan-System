@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# rtc_sim 内核模块的 Kbuild 文件。
+#
+# 模块名 = 源文件名去掉 .c，生成 rtc_sim.ko。
+# 本工程只有一个源文件，所以不需要 rtc_sim-objs 这种写法。
+obj-m := rtc_sim.o
