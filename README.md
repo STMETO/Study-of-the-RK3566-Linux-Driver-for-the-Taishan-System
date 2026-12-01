@@ -16,6 +16,7 @@
 | [`pwm_servo/`](pwm_servo/README.md) | pwm consumer + 裸 cdev | PWM 舵机 | `pwm_servo` | 频率/占空比可调，可用示波器看波形 |
 | [`gpio_key/`](gpio_key/README.md) | platform + input 子系统 | GPIO3_A1 按键（杜邦线） | `gpio_key` | GPIO 中断 + evdev，学硬件主动推事件 |
 | [`vadc/`](vadc/README.md) | IIO（iio_dev + trigger） | 纯软件模拟 | `vadc` | 虚拟 4 路 ADC + 1 路 DAC，学 IIO 框架与缓冲数据流 |
+| [`rtc_sim/`](rtc_sim/README.md) | platform + RTC 子系统 | 纯软件模拟 | `rtc_sim` | 虚拟 RTC，学 rtc_class_ops 与核心自动建 cdev |
 
 每个工程目录**自包含**，结构完全一致：
 
