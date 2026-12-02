@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-wdt-sim.dts - 整颗板级 DTS（overlay 方案的备份路线）
+ *
+ * 用途：不通过 U-Boot 的 overlays 机制，而是直接把这份 dts 编成整颗 dtb
+ * 替换内核的板级 dtb 时使用（make dtb 产物）。
+ *
+ * 写法要点：
+ *   - 先用 #include 把 SDK 里真正的板级 dts 整份拉进来；那份文件自带
+ *     /dts-v1/ 和 / { compatible = ... };，所以本文件里**不能**再写 /dts-v1/。
+ *   - 然后通过 &{/} 引用根节点，往里追加同一个 wdt-sim 节点。
+ *   - 两种方式（overlay / 整颗 dts）保持字节级一致，改一处记得改另一处。
+ */
+#include "tspi-rk3566-user-v10-linux.dts"
+
+&{/} {
+	wdt_sim: wdt-sim {
+		compatible = "work,wdt-sim";
+		timeout-sec = <10>;
+		status = "okay";
+	};
+};

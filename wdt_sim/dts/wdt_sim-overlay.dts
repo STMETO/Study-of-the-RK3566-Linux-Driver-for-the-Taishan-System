@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * wdt_sim-overlay.dts - 在板级设备树根节点下加一个虚拟看门狗节点
+ *
+ * 为什么用 target-path = "/" 而不是 &xxx 引用符号：
+ *   这个设备是纯软件的，既不挂在 I2C/SPI 总线上，也不占 GPIO/中断，
+ *   所以只需要在根节点下加一个 platform 设备节点。用 target-path 不依赖
+ *   基准 dtb 的 __symbols__，合并时不用做 phandle 修补，最稳。
+ *
+ * 编译方法（Makefile 里的 make）：
+ *   1. gcc -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp 预处理
+ *   2. dtc -@ -I dts -O dtb -o wdt_sim.dtbo wdt_sim-overlay.dts
+ *   -@ 会生成 __symbols__/__fixups__ 段，overlay 才能被 fdtoverlay 合并。
+ *
+ * 注意：节点名里不能有下划线（dtc 会警告 unit_address_vs_reg/）
+ * 统一用 "wdt-sim" 这种带连字符的名字；label 可以用下划线。
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		/* 目标：根节点 */
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 设备树属性与驱动里读的值一一对应：
+			 *   compatible  -> of_match_table 的 "work,wdt-sim"
+			 *   timeout-sec -> watchdog_init_timeout() 读取的默认超时
+			 *   status      -> 必须 okay，否则 platform 设备不会创建
+			 *
+			 * 这里**故意没有** reg / pinctrl-0 / interrupts：
+			 *   没有 reg        -> 不是总线设备，是根节点下的 platform 设备
+			 *   没有 pinctrl-0  -> 不占任何引脚
+			 *   没有 interrupts -> 超时由驱动里的 hrtimer 模拟
+			 * verify_dtbo.sh 会对这三项做反向断言。
+			 */
+			wdt_sim: wdt-sim {
+				compatible = "work,wdt-sim";
+				timeout-sec = <10>;
+				status = "okay";
+			};
+		};
+	};
+};
