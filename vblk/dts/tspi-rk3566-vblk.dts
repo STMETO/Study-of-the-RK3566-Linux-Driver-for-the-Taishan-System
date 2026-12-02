@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-vblk.dts - 备用方案：整颗板级 dts（不用 overlay 时用）
+ *
+ * 和 overlay 版的区别：
+ *   - overlay 是"运行时叠加"，靠 U-Boot 的 overlays= 机制；
+ *   - 本文件是"编译期合并"，直接用 #include 把板级 dts 拽进来，再补节点。
+ *   两种方式选一种即可，节点内容完全一样。
+ *
+ * 注意：这里不能再写 /dts-v1/，因为被 include 的
+ * tspi-rk3566-user-v10-linux.dts 开头已经有了。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/*
+ * &{/} 表示"根节点"。往根节点下加一个平台设备节点，
+ * 和 overlay 里的 target-path = "/" 等价。
+ */
+&{/} {
+	vblk: vblk {
+		compatible = "work,vblk";
+		size-mb = <16>;
+		status = "okay";
+	};
+};

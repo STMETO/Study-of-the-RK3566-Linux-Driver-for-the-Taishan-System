@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# vblk 驱动模块：drivers/vblk/vblk.c 编译成 vblk.ko
+obj-m := vblk.o

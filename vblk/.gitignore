@@ -1,0 +1,9 @@
+# 编译产物与中间目录
+/out/
+/build/
+
+# clangd 编译数据库（用 make compdb 重建）
+compile_commands.json
+
+# clangd 缓存
+.cache/

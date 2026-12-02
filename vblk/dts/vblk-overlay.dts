@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * vblk-overlay.dts - 给板级 dtb 叠加一个 vblk 平台设备节点
+ *
+ * 用法（在板子上）：
+ *   把本文件编译出的 vblk.dtbo 放到 /boot/overlays/，
+ *   在 /boot/ubootEnv.txt 的 overlays= 行里加上 vblk.dtbo，重启。
+ *
+ * 为什么节点直接挂在根节点下：
+ *   vblk 不属于 i2c/spi/mmc 任何总线，它是一个"平台设备"。
+ *   只要 compatible 能匹配上驱动，platform bus 就会把驱动 probe 起来。
+ *
+ * 为什么没有 reg / pinctrl / interrupts：
+ *   它不占地址空间、不占引脚、不接中断线——是一块纯内存虚拟出来的磁盘。
+ *   这些"没有"正是本工程要验证的东西（verify_dtbo.sh 里有反向断言）。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名用 vblk（不带 @地址），对应 /proc/device-tree/vblk。
+			 * compatible 必须和驱动里的 of_device_id 完全一致。
+			 */
+			vblk: vblk {
+				compatible = "work,vblk";
+
+				/*
+				 * 磁盘容量（MiB）。
+				 * 驱动里的优先级：设备树 size-mb > 模块参数 size_mb > 默认 16。
+				 */
+				size-mb = <16>;
+
+				status = "okay";
+			};
+		};
+	};
+};
