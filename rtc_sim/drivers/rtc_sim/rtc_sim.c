@@ -83,11 +83,11 @@
 struct rtc_sim_dev {
 	struct device *dev;
 	struct rtc_device *rtc;		/* RTC 核心分配的设备对象 */
-	struct mutex lock;		/* 保护 base / base_kt / drift / alarm */
+	struct mutex lock;			/* 保护 base / base_kt / drift / alarm */
 
-	time64_t base;			/* 基准时刻（epoch 秒） */
-	ktime_t base_kt;		/* 记录 base 时的单调时钟 */
-	u32 drift_ppm;			/* 人为走时误差，单位 ppm */
+	time64_t base;				/* 基准时刻（epoch 秒） */
+	ktime_t base_kt;			/* 记录 base 时的单调时钟 */
+	u32 drift_ppm;				/* 人为走时误差，单位 ppm */
 
 	struct hrtimer alarm_timer;	/* 模拟 RTC 的 ALARM 输出 */
 	struct rtc_wkalrm alarm;	/* 闹钟的"寄存器内容" */
@@ -175,19 +175,55 @@ static void rtc_sim_alarm_start_locked(struct rtc_sim_dev *priv)
  * 如果回调里也抢同一把锁就会死锁。回调只做"置 enabled=0 + 上报"两件事，
  * 不访问需要加锁的数据。
  */
+/*
+ * hrtimer 到期回调函数：模拟 RTC 芯片闹钟中断服务程序 ISR
+ * 当我们之前 hrtimer_start 设置的超时时间到达时，内核软中断上下文会调用这个函数
+ * 注意上下文：hrtimer 回调运行在【高优先级软中断上下文】，不是进程上下文
+ * 约束：不能调用会阻塞的函数（mutex_lock、kmalloc(GFP_KERNEL) 等），耗时操作严禁放这里
+ * 返回值类型 enum hrtimer_restart：告诉内核这个 hrtimer 是否需要再次自动调度
+ */
 static enum hrtimer_restart rtc_sim_alarm_fn(struct hrtimer *timer)
 {
 	struct rtc_sim_dev *priv =
 		container_of(timer, struct rtc_sim_dev, alarm_timer);
 
-	/* 一次性闹钟：触发后自动清 enabled，和真实芯片"ALM 标志置位"对应 */
+	/*
+	* 一次性闹钟逻辑：闹钟触发后，清除使能标记
+	* 对应真实 RTC 芯片行为：闹钟匹配后，芯片置 ALM 中断标志，通常需要软件清除中断使能/标志位
+	* priv->alarm 是我们驱动里模拟的闹钟寄存器组（struct rtc_wkalrm）
+	*   enabled：闹钟总开关，1=闹钟开启，0=关闭
+	*   pending：闹钟中断挂起标志（中断是否待处理）
+	* 这里模拟：闹钟已经触发，自动关闭闹钟使能、清挂起标志；
+	* 真实芯片很多也是一次性闹钟，触发后如果不重新写ALARM寄存器，不会再次触发
+	*/
 	priv->alarm.enabled = 0;
 	priv->alarm.pending = 0;
 
+	/*
+	* RTC子系统核心上报接口：向上层RTC核心提交闹钟中断事件
+	* 函数原型：void rtc_update_irq(struct rtc_device *rtc, unsigned long num, unsigned long events)
+	* 参数1：priv->rtc 我们注册好的rtc_device对象
+	* 参数2：num，本次上报中断事件数量，固定填1
+	* 参数3：events 事件掩码
+	*   RTC_IRQF：固定标志位，表示有RTC中断到来（所有RTC中断上报都必须带上这个位）
+	*   RTC_AF：Alarm Flag，闹钟事件标志，代表这次中断是闹钟触发
+	*
+	* 上报之后 RTC 核心内部做这些事情：
+	* 1. 把事件存入 rtc->irq_data 环形缓冲区
+	* 2. 唤醒阻塞在 /dev/rtcN 上 read() / poll() 的用户态进程
+	* 3. 给注册 fasync 的进程发送 SIGIO 信号
+	* 4. 用户态 read 就可以读到：RTC_IRQF | RTC_AF
+	*/
 	rtc_update_irq(priv->rtc, 1, RTC_IRQF | RTC_AF);
 
+	/*
+	* 返回 HRTIMER_NORESTART：告诉内核，这个hrtimer到期之后不再自动重新启动
+	* 也就是一次性定时器，和RTC一次性闹钟语义匹配
+	* 另一个可选值 HRTIMER_RESTART 代表让内核自动重新调度这个定时器（适合周期性定时器）
+	*/
 	return HRTIMER_NORESTART;
 }
+
 
 /* ------------------------------------------------------------------------- */
 /* struct rtc_class_ops 的实现                                                */
@@ -316,17 +352,31 @@ static int rtc_sim_alarm_irq_enable(struct device *dev, unsigned int enabled)
 }
 
 /*
- * 回调表：这就是"驱动到底要实现什么"的完整答案。
- * 没实现的回调（ioctl/proc/offset/param）留空，RTC 核心会自动降级：
- * 比如没有 .set_offset 就不暴露校准接口。
+ * struct rtc_class_ops：RTC驱动向RTC核心注册的回调函数表
+ * 这是【RTC核心 ↔ 底层驱动】的接口契约
+ * RTC核心（drivers/rtc/class.c、interface.c）负责对接用户态，
+ * 当上层需要操作RTC硬件时，核心就从这张表里找到对应的函数，调用我们驱动的实现。
+ *
+ * 不需要全部成员都填充：未赋值的成员默认是NULL。
+ * RTC核心检测到NULL时，会自动降级处理：
+ * 例：没有实现 .set_offset → 不支持晶振偏移校准，相关ioctl直接返回 -ENOTTY；
+ *     没有实现 .proc → /proc/driver/rtc 由核心提供默认打印逻辑。
+ *
+ * 本驱动只实现最基础的5个必需回调，满足时间读写 + 闹钟功能：
+ * .read_time：读取当前RTC时间
+ * .set_time：设置RTC当前时间
+ * .read_alarm：读取已经配置的闹钟
+ * .set_alarm：配置/修改闹钟时间
+ * .alarm_irq_enable：打开/关闭闹钟中断（AIE）
  */
 static const struct rtc_class_ops rtc_sim_ops = {
-	.read_time		= rtc_sim_read_time,
-	.set_time		= rtc_sim_set_time,
-	.read_alarm		= rtc_sim_read_alarm,
-	.set_alarm		= rtc_sim_set_alarm,
-	.alarm_irq_enable	= rtc_sim_alarm_irq_enable,
+	.read_time          = rtc_sim_read_time,
+	.set_time           = rtc_sim_set_time,
+	.read_alarm         = rtc_sim_read_alarm,
+	.set_alarm          = rtc_sim_set_alarm,
+	.alarm_irq_enable   = rtc_sim_alarm_irq_enable,
 };
+
 
 /* ------------------------------------------------------------------------- */
 /* sysfs 调试属性（可选，用来观察虚拟设备的内部状态）                          */
@@ -406,13 +456,42 @@ static int rtc_sim_probe(struct platform_device *pdev)
 	priv->dev = dev;
 	mutex_init(&priv->lock);
 
-	/* 时间基准：模块参数优先，否则用系统当前时间 */
+	/*
+	* 初始化虚拟RTC的时间基准：
+	* 模型公式：rtc_now = base + (单调时钟流逝秒数) + 漂移误差
+	* base 是基准纪元秒数（Unix epoch，1970-01-01 00:00:00 UTC起算的秒）
+	* base_kt 记录【base生效那一刻】的 CLOCK_MONOTONIC 单调时钟快照
+	* 为什么分开两个时钟源：
+	*   ktime_get_real_seconds() 是 REALTIME 墙上时间，会被用户/ntp修改、跳变；
+	*   ktime_get() 是 MONOTONIC，开机后单向递增，不会回拨，用来计算时间流逝，不受系统时间修改影响。
+	* 加载时二选一：
+	*   1. 如果模块参数 start_epoch 非0，就使用用户指定的固定纪元秒作为基准；
+	*   2. start_epoch=0，则把当前系统墙上时间作为初始基准。
+	*/
 	if (start_epoch)
-		priv->base = (time64_t)start_epoch;
+		priv->base = (time64_t)start_epoch;  // 使用模块传入的固定起始时间
 	else
-		priv->base = ktime_get_real_seconds();
+		priv->base = ktime_get_real_seconds(); // 读取当前系统墙上时间（CLOCK_REALTIME）作为初始基准
+
+	/*
+	* 同步记录此刻的单调时钟快照，和上面base一一绑定。
+	* 后续每次读RTC时间时：
+	*   用 ktime_get() 拿到新的单调时钟，减去 base_kt，得到从基准时刻到现在一共流逝了多少ns
+	*   再换算成秒，叠加到 base 上，就得到虚拟RTC当前时间。
+	* 哪怕后面系统墙上时间被date命令修改，只要不调用本驱动的set_time，虚拟RTC自己的时间会独立匀速走时。
+	*/
 	priv->base_kt = ktime_get();
+
+	/*
+	* 初始化走时漂移ppm（part per million，百万分比误差）
+	* drift_ppm 用来模拟真实RTC晶振的频偏：
+	* drift_sec = elapsed_sec * drift_ppm / 1000000
+	* 例如 drift_ppm=20：每100万秒，RTC会多走20秒，模拟晶振偏快；
+	* 0ppm代表理想无误差时钟。
+	* RTC_SIM_DEFAULT_DRIFT_PPM 在头文件rtc_sim_uapi.h中定义默认值。
+	*/
 	priv->drift_ppm = RTC_SIM_DEFAULT_DRIFT_PPM;
+
 
 	/* 闹钟 hrtimer：CLOCK_MONOTONIC + 相对时间，和我们算流逝的时钟源一致 */
 	hrtimer_init(&priv->alarm_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -430,10 +509,37 @@ static int rtc_sim_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->rtc))
 		return PTR_ERR(priv->rtc);
 
+	/*
+	* 给 rtc_device 挂载驱动实现的回调函数集
+	* struct rtc_class_ops 就是驱动和 RTC 核心之间的契约接口表
+	* RTC 核心在收到用户态请求（ioctl、hwclock、sysfs）时，会根据操作，
+	* 自动调用表里对应的回调：read_time / set_time / set_alarm / alarm_irq_enable 等
+	* 没有填充的回调函数，RTC 核心会走默认降级逻辑（比如不支持 offset 校准就直接返回不支持）
+	*/
 	priv->rtc->ops = &rtc_sim_ops;
-	/* 合法时间范围：用户态设 1999 年会被核心挡在 set_time 之前 */
+
+	/*
+	* 设置该RTC设备支持的时间戳上下限（epoch 秒范围）
+	* 这是给 RTC 核心做校验用的，**不是我们驱动自己判断**，由内核RTC子系统提前拦截
+	* RTC_TIMESTAMP_BEGIN_2000 / RTC_TIMESTAMP_END_2099 是内核rtc.h预定义宏
+	*
+	* 作用：
+	* 当用户调用 ioctl RTC_SET_TIME / hwclock --set 去设置时间时，
+	* RTC 核心会先把用户传入的时间转换成 time64_t，对比 range_min ~ range_max
+	* 超出范围 → 直接返回 -EINVAL，**不会走到我们驱动的 .set_time 回调里**
+	*
+	* 为什么选 2000~2099：
+	* 很多老款硬件RTC（PCF8563、DS1307）是两位BCD存年份，只能表示 00~99，天然只能覆盖 2000–2099
+	* 我们这个虚拟RTC模仿这类硬件的能力边界，限制时间区间
+	*
+	* 注意区分：
+	* 1. 这里只是【核心侧前置校验】，不影响我们底层 time64_t 本身可以表达更大范围；
+	* 2. 如果想支持更大时间（比如1970起步、到2100以后），可以改成 RTC_TIMESTAMP_BEGIN_1970；
+	* 3. 若不设置 range_min / range_max，内核默认是全范围，不做这个前置拦截。
+	*/
 	priv->rtc->range_min = RTC_TIMESTAMP_BEGIN_2000;
 	priv->rtc->range_max = RTC_TIMESTAMP_END_2099;
+ 
 
 	/*
 	 * 注册：核心在这一步里完成
@@ -501,7 +607,7 @@ static struct platform_driver rtc_sim_driver = {
 };
 module_platform_driver(rtc_sim_driver);
 
-MODULE_AUTHOR("fxy <3332823540@qq.com>");
+MODULE_AUTHOR("fxy");
 MODULE_DESCRIPTION("Virtual RTC driver (RTC subsystem practice for Taishan Pi RK3566)");
 MODULE_LICENSE("GPL");
 MODULE_ALIAS("platform:" RTC_SIM_DRIVER_NAME);
