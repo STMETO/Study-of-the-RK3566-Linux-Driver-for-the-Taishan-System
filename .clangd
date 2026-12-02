@@ -1,0 +1,14 @@
+CompileFlags:
+  # 内核用 gcc 10.3 编译时带了一堆 clang 不认识的参数，全部丢掉，
+  # 只保留真正影响语义的 -D / -I / -include。
+  Remove:
+    - -fno-allow-store-data-races
+    - -fconserve-stack
+    - -femit-struct-debug-baseonly
+    - -fno-var-tracking
+    - -mstack-protector-guard*
+    - -mabi=lp64
+    - -Wa,*
+    - -Wp,-MMD,*
+    - -Werror
+    - -Werror=*
