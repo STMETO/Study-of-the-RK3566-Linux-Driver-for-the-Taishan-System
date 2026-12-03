@@ -109,14 +109,26 @@ MODULE_PARM_DESC(reset_on_timeout,
  *   - MAGICCLOSE   支持"写 V 再 close"正常关闭（否则 close 不会停止）
  *   - CARDRESET    表示"上次重启可能是看门狗导致的"，我们用它标记"发生过超时"
  * ------------------------------------------------------------------------- */
-static const struct watchdog_info wdt_sim_info = {
-	.options		= WDIOF_SETTIMEOUT |
-				  WDIOF_KEEPALIVEPING |
-				  WDIOF_MAGICCLOSE |
-				  WDIOF_CARDRESET,
-	.firmware_version	= 1,
-	.identity		= WDT_SIM_IDENTITY,
+/*
+ * struct watchdog_info：看门狗设备能力描述结构体，是 Linux watchdog 子系统标准定义
+ * 用户态通过 ioctl WDIOC_GETSUPPORT 拿到这个结构体，wd_identify 工具、watchdog 测试程序都会读取它
+ * 内核 watchdog 核心不会仅凭这个结构体去实现功能，它是【能力声明 + 身份标识】，配合 ops 一起工作
+ */
+ static const struct watchdog_info wdt_sim_info = {
+    /*
+     * options：能力标志位集合，每一个 bit 代表一项该看门狗支持的特性
+     * 这些宏定义在内核头文件 <linux/watchdog.h>
+     */
+    .options        = WDIOF_SETTIMEOUT |        // 支持 WDIOC_SETTIMEOUT ioctl，允许用户态修改看门狗超时时间
+                      WDIOF_KEEPALIVEPING |     // 支持喂狗（keepalive），用户态可以通过 WDIOC_KEEPALIVE 或者 write 一个字节喂狗
+                      WDIOF_MAGICCLOSE |        // 支持 Magic Close 机制：用户向 /dev/watchdog 写入字符 'V' 之后再 close，才会停止看门狗；
+                                                // 如果没有写 V 直接 close，看门狗继续运行（防止应用异常退出导致看门狗停掉）
+                      WDIOF_CARDRESET,          // 表示设备可以上报“上次复位是看门狗导致”；
+                                                // 我们这个模拟驱动里用它在 status 回调标记曾经发生过超时，供用户态识别
+    .firmware_version   = 1,                    // 固件版本号，纯展示用途，内核不做校验，只是给用户态识别版本
+    .identity       = WDT_SIM_IDENTITY,         // 设备名称字符串，身份标识，wd_identify 等工具会打印这个名字
 };
+
 
 /* ---------------------------------------------------------------------------
  * 内部工具
@@ -139,39 +151,67 @@ static void wdt_sim_arm_locked(struct wdt_sim_dev *priv, unsigned int seconds)
 
 /* ---------------------------------------------------------------------------
  * hrtimer 回调：模拟"计数器归零"
- *   运行在硬中断上下文，所以：
- *     - 只拿 spin_lock_irqsave，不做可能睡眠的操作
- *     - 不调用 hrtimer_cancel()、不调用可能睡眠的接口
- *   默认只记录 + 打印；reset_on_timeout=1 时才真重启。
+ * 本函数是高精度定时器到期回调，在 HRTIMER_MODE_REL_HARD 模式下：
+ * 运行在【硬中断上下文】，有严格约束：
+ *   1. 禁止任何会睡眠的函数（mutex、kmalloc(GFP_KERNEL)、wait、文件操作等）
+ *   2. 不能直接调用 hrtimer_cancel()：cancel 会等待回调完成，会死锁
+ *   3. 使用 spin_lock_irqsave，保护共享状态同时关闭本地中断，防止中断嵌套竞争
+ *
+ * 业务语义：模拟看门狗硬件计数器走到 0 → 看门狗超时
+ * 默认行为：打日志、标记超时状态，不复位；
+ * 模块参数 reset_on_timeout=1 时，调用 emergency_restart 触发系统紧急重启。
+ * 返回值告诉 hrtimer 框架：这个定时器要不要再次自动调度。
  * ------------------------------------------------------------------------- */
 static enum hrtimer_restart wdt_sim_timer_fn(struct hrtimer *timer)
 {
+	/* 通过 container_of，从 hrtimer 成员地址反推出整个私有设备结构体 */
 	struct wdt_sim_dev *priv = container_of(timer, struct wdt_sim_dev, timer);
 	unsigned long flags;
 	unsigned int pings, timeouts;
 	unsigned int timeout;
 
+	/*
+	* spin_lock_irqsave：
+	*  1. 保存当前本地中断标志到 flags
+	*  2. 关本地中断 + 获取自旋锁
+	*  适合中断上下文：防止同一个 CPU 上其他中断抢占、修改这份共享数据
+	*/
 	spin_lock_irqsave(&priv->lock, flags);
-	priv->armed = false;
-	priv->expired = true;
-	priv->timeouts++;
+
+	priv->armed = false;        // 定时器不再处于“已启动倒计时”状态
+	priv->expired = true;       // 标记：本次看门狗已经超时（给 status 回调上报 WDIOF_CARDRESET）
+	priv->timeouts++;           // 超时统计计数 +1
+	/* 把需要打印的值拷贝到局部变量，锁内只做简单赋值，缩短锁持有时间 */
 	pings = priv->pings;
 	timeouts = priv->timeouts;
 	timeout = priv->wdd.timeout;
+
+	/* 释放锁，恢复之前保存的本地中断状态 */
 	spin_unlock_irqrestore(&priv->lock, flags);
 
+	/* 打印告警日志，dev_crit 是内核设备日志级别 CRIT */
 	dev_crit(priv->dev,
-		 "timeout after %u s (pings=%u, timeouts=%u) - the dog is barking\n",
-		 timeout, pings, timeouts);
+		"timeout after %u s (pings=%u, timeouts=%u) - the dog is barking\n",
+		timeout, pings, timeouts);
 
+	/* 如果开启了超时复位选项，执行紧急重启 */
 	if (priv->reset_on_timeout) {
 		dev_emerg(priv->dev,
-			  "reset_on_timeout=1, calling emergency_restart()\n");
+			"reset_on_timeout=1, calling emergency_restart()\n");
+		/* emergency_restart：内核紧急重启接口，尽量绕过正常关机流程，快速复位；
+		* 注意：这个函数本身不一定保证一定成功，取决于平台、内核配置。
+		*/
 		emergency_restart();
 	}
 
+	/*
+	* HRTIMER_NORESTART：告诉 hrtimer 核心，本次回调结束后，不再自动重新启动定时器。
+	* 看门狗是“一次性倒计时”：超时之后，必须由上层再次 start/ping 才会重新计时，
+	* 不能自己循环跑。和周期性定时器（HRTIMER_RESTART）区分开。
+	*/
 	return HRTIMER_NORESTART;
 }
+ 
 
 /* ---------------------------------------------------------------------------
  * watchdog_ops
@@ -274,15 +314,22 @@ static unsigned int wdt_sim_status(struct watchdog_device *wdd)
 	return status;
 }
 
+/*
+ * struct watchdog_ops：看门狗硬件操作回调表，Linux watchdog 子系统标准接口
+ * 它是【驱动 → watchdog 核心】的回调契约
+ * 用户态不会直接调用这几个函数；用户态通过 /dev/watchdogN 的 open / write / ioctl，
+ * 由 watchdog 核心（watchdog_dev.c）做分发、校验、状态管理，再按需调用这里的回调。
+ */
 static const struct watchdog_ops wdt_sim_ops = {
-	.owner		= THIS_MODULE,
-	.start		= wdt_sim_start,
-	.stop		= wdt_sim_stop,
-	.ping		= wdt_sim_ping,
-	.set_timeout	= wdt_sim_set_timeout,
-	.get_timeleft	= wdt_sim_get_timeleft,
-	.status		= wdt_sim_status,
+	.owner          = THIS_MODULE,        // 所属模块，核心用来做模块引用计数，防止回调执行时模块被卸载
+	.start          = wdt_sim_start,      // 启动看门狗；核心在合适时机调用
+	.stop           = wdt_sim_stop,      // 停止看门狗；满足停止条件时核心调用
+	.ping           = wdt_sim_ping,      // 喂狗（keepalive），刷新倒计时
+	.set_timeout    = wdt_sim_set_timeout,// 修改超时时间
+	.get_timeleft   = wdt_sim_get_timeleft,// 获取距离超时还剩多少秒
+	.status         = wdt_sim_status,     // 获取当前看门狗状态标志位
 };
+
 
 /* ---------------------------------------------------------------------------
  * 自定义 sysfs 属性
@@ -348,28 +395,88 @@ static ssize_t sim_running_show(struct device *dev,
 	return sysfs_emit(buf, "%u\n", priv->armed ? 1 : 0);
 }
 
-static DEVICE_ATTR_RO(sim_identity);
-static DEVICE_ATTR_RO(sim_pings);
-static DEVICE_ATTR_RO(sim_timeouts);
-static DEVICE_ATTR_RO(sim_last_ping);
-static DEVICE_ATTR_RO(sim_expired);
-static DEVICE_ATTR_RO(sim_running);
+/*
+ * DEVICE_ATTR_RO 是内核定义的宏，用来快速创建【只读】的 device 属性。
+ * RO = Read Only，只有 show 回调，没有 store 回调；用户态只能 cat，不能 echo 写入。
+ *
+ * 宏原型简化理解：
+ * #define DEVICE_ATTR_RO(_name) \
+ *  static struct device_attribute dev_attr_##_name = { \
+ *      .attr = { .name = __stringify(_name), .mode = 0444 }, \
+ *      .show = _name##_show, \
+ *  }
+ *
+ * 展开效果举例：
+ * DEVICE_ATTR_RO(sim_pings);
+ * 会生成：
+ * static struct device_attribute dev_attr_sim_pings = {
+ *     .attr.name = "sim_pings",
+ *     .attr.mode = 0444,   // 权限：只读
+ *     .show = sim_pings_show,
+ * };
+ *
+ * 要求：必须提前手写一个名字匹配的 show 函数：
+ * static ssize_t sim_pings_show(struct device *dev, ...)
+ * 命名规则：<name>_show，宏会自动绑定。
+ */
+ static DEVICE_ATTR_RO(sim_identity);   // 只读属性：sim_identity，回调 sim_identity_show
+ static DEVICE_ATTR_RO(sim_pings);      // 只读属性：sim_pings，回调 sim_pings_show
+ static DEVICE_ATTR_RO(sim_timeouts);   // 只读属性：sim_timeouts，回调 sim_timeouts_show
+ static DEVICE_ATTR_RO(sim_last_ping);  // 只读属性：sim_last_ping，回调 sim_last_ping_show
+ static DEVICE_ATTR_RO(sim_expired);    // 只读属性：sim_expired，回调 sim_expired_show
+ static DEVICE_ATTR_RO(sim_running);    // 只读属性：sim_running，回调 sim_running_show
+ 
 
 /*
  * ATTRIBUTE_GROUPS() 生成的是 "const struct attribute_group *wdt_sim_groups[]"，
  * 正好赋给 watchdog_device.groups（类型 const struct attribute_group **）。
  * 注意命名要和使用 DEVICE_ATTR_RO 里的名字对上：sim_pings -> sim_pings_show。
  */
-static struct attribute *wdt_sim_attrs[] = {
-	&dev_attr_sim_identity.attr,
-	&dev_attr_sim_pings.attr,
-	&dev_attr_sim_timeouts.attr,
-	&dev_attr_sim_last_ping.attr,
-	&dev_attr_sim_expired.attr,
-	&dev_attr_sim_running.attr,
-	NULL,
+/*
+ * 目的：构造一组自定义 sysfs 属性，挂载到 watchdog 类设备下
+ * 路径一般是：/sys/class/watchdog/watchdogN/xxx
+ * 适用场景：内核 CONFIG_WATCHDOG_SYSFS 关闭时，watchdog 核心自带属性不会生成，
+ * 驱动自己附加这一组调试属性，方便看 pings、timeouts、running 状态等私有统计。
+ *
+ * 原理梳理：
+ * 1. DEVICE_ATTR_RO(name) 宏会自动生成：
+ *    - struct device_attribute dev_attr_##name
+ *    - 对应的 show 回调：name##_show
+ *    例如 DEVICE_ATTR_RO(sim_pings) → dev_attr_sim_pings、sim_pings_show
+ * 2. struct attribute 是 sysfs 最基础单元；每个 device_attribute 内嵌一个 struct attribute。
+ * 3. 先把所有属性的 .attr 指针放进数组，以 NULL 收尾，构成一个属性组。
+ * 4. ATTRIBUTE_GROUPS() 是内核辅助宏，接收“前缀名”，自动生成：
+ *    const struct attribute_group wdt_sim_group = { .attrs = wdt_sim_attrs };
+ *    const struct attribute_group *wdt_sim_groups[] = { &wdt_sim_group, NULL };
+ * 5. watchdog_device.groups 类型是 const struct attribute_group **，接收这个数组；
+ *    watchdog 核心在注册 class device 的时候，会把这组属性一并创建到 sysfs。
+ */
+ static struct attribute *wdt_sim_attrs[] = {
+    &dev_attr_sim_identity.attr,   // 设备标识字符串，对应 sim_identity_show
+    &dev_attr_sim_pings.attr,      // 喂狗次数统计，对应 sim_pings_show
+    &dev_attr_sim_timeouts.attr,   // 超时次数统计，对应 sim_timeouts_show
+    &dev_attr_sim_last_ping.attr,  // 最近一次喂狗的时间戳（ms）
+    &dev_attr_sim_expired.attr,    // 是否发生过超时标记
+    &dev_attr_sim_running.attr,    // 看门狗定时器当前是否 armed（正在倒计时）
+    NULL,                          // 数组哨兵，标记属性列表结束，内核遍历识别边界
 };
+
+/*
+ * ATTRIBUTE_GROUPS 宏展开：
+ * 输入 wdt_sim，会自动生成两个对象：
+ * 1. wdt_sim_group：单个 attribute_group，里面指向上面 wdt_sim_attrs
+ * 2. wdt_sim_groups：指针数组，存放 &wdt_sim_group，最后 NULL
+ *
+ * 最后赋值 priv->wdd.groups = wdt_sim_groups;
+ * 由 watchdog 核心在 device_add 流程中调用 sysfs 接口创建文件。
+ *
+ * 约束：
+ * - 命名必须对齐：DEVICE_ATTR_RO(sim_pings) → dev_attr_sim_pings
+ * - 这里全部是 RO（只读），只有 show 回调，没有 store，用户态不能写
+ * - show 回调运行在内核上下文，需要自己加锁保护私有数据（代码里已经做了 spinlock）
+ */
 ATTRIBUTE_GROUPS(wdt_sim);
+
 
 /* ---------------------------------------------------------------------------
  * platform_driver
