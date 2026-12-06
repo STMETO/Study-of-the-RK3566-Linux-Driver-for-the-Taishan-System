@@ -1,0 +1,20 @@
+# 构建产物
+**/out/
+**/build/
+
+# 内核模块中间文件
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.symvers
+*.order
+*.tmp
+
+# 设备树产物（源码是 .dts）
+*.dtb
+*.dtbo
+
+# 工具缓存
+**/.cache/
