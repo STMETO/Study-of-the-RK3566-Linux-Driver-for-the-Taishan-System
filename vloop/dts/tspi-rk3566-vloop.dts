@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-vloop.dts - 备用：整颗设备树（不改 U-Boot env 时用）
+ *
+ * 用法：
+ *   1) make dtb 生成 out/tspi-rk3566-vloop.dtb
+ *   2) 拷到板子 /boot/，替换原来的 tspi-rk3566-user-v10-linux.dtb
+ *      （先备份！）
+ *
+ * 注意：这是"整颗 dts"，用 #include 把板级 dts 包含进来，
+ * 所以不能再写 /dts-v1/ 和 /plugin/（那是 overlay 才有的）。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	vloop: vloop {
+		compatible = "work,vloop";
+		backing-file = "/root/vloop.img";
+		size-mb = <8>;
+		status = "okay";
+	};
+};
