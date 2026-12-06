@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * vloop-overlay.dts - 给板级 dtb 叠加一个 vloop 平台设备节点
+ *
+ * 和后端是内存的 vblk 不同，vloop 需要一个"后端文件"，所以这个节点
+ * 多了一个字符串属性 backing-file，另外 size-mb 决定"文件不存在时
+ * 按多大创建"。
+ *
+ * 为什么路径用字符串而不是 phandle/reg：
+ *   普通文件属于某个已挂载的文件系统，设备树里没有"文件"这种节点，
+ *   只能把路径当配置传给驱动，由驱动在 probe 里 filp_open()。
+ *   这也是 loop 设备 /dev/loop-control 用 ioctl 传路径的等价做法。
+ *
+ * 用法（板子上）：
+ *   cp vloop.dtbo /boot/overlays/
+ *   /root/vloop/set_overlay.sh && reboot
+ *   insmod /root/vloop/vloop.ko
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			vloop: vloop {
+				compatible = "work,vloop";
+
+				/*
+				 * 后端文件路径。
+				 * 放在 /root 下是因为 buildroot 的 / 是可写的；
+				 * 如果想放到 /tmp（tmpfs）里也行，重启会丢。
+				 */
+				backing-file = "/root/vloop.img";
+
+				/*
+				 * 后端文件不存在时按 8 MiB 创建。
+				 * 文件已存在且非空时，这个属性只用于
+				 * "空文件扩容"，不会截断已有数据。
+				 */
+				size-mb = <8>;
+
+				status = "okay";
+			};
+		};
+	};
+};

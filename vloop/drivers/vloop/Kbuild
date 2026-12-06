@@ -1,0 +1,2 @@
+# vloop 内核模块：源码只有 vloop.c 一个文件
+obj-m := vloop.o
