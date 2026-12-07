@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# out-of-tree 内核模块的标准写法：
+#   obj-m      : 本目录要编成模块 XXX.ko
+#   xxx-y      : XXX.ko 由哪些 .o 链接而成（单个 .c 时可以省略）
+#
+# Makefile 里用 M=<staging 目录> 调用 kbuild，kbuild 会到这个目录找 Kbuild，
+# 编译产物也落在 staging 里，最后被工程 Makefile 拷回 out/。
+obj-m := can0.o

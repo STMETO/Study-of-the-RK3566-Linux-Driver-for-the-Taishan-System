@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-can0.dts - 备用：整颗设备树（不改 U-Boot env 时用）
+ *
+ * 用法：
+ *   1) make dtb 生成 out/tspi-rk3566-can0.dtb
+ *   2) 备份板子 /boot 下原来的 dtb，再把新 dtb 拷过去替换
+ *   3) reboot 后 insmod can0.ko
+ *
+ * 注意：这是"整颗 dts"，#include 了板级 dts，所以不能再写 /dts-v1/ 和
+ *      /plugin/（那是 overlay 的语法）。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/*
+ * 板级 dtsi 已经配好：
+ *   assigned-clocks / assigned-clock-rates = 150MHz
+ *   pinctrl-0 = <&can0m1_pins>
+ * 这里只需要把状态打开。
+ */
+&can0 {
+	status = "okay";
+};

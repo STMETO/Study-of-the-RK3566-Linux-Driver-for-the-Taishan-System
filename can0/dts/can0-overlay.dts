@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * can0-overlay.dts - 把板载 CAN0 打开（overlay 方式，不动整颗 dts）
+ *
+ * 背景：
+ *   rk356x.dtsi 里 can@fe570000 默认 status = "disabled"，
+ *   板级 tspi-rk3566-core-v10.dtsi 里也只是配好了时钟/引脚但没打开。
+ *   这个 overlay 只做一件事：把 &can0 的 status 改成 "okay"。
+ *
+ * 为什么不用重复写 pinctrl：
+ *   板级 dtsi 已经写了 pinctrl-0 = <&can0m1_pins>，overlay 只需要改 status，
+ *   这在 DT 里叫"增量覆盖"：没写的属性保持 base 里的值。
+ *   如果你用 make verify 看合并结果，会看到 pinctrl-0 仍然在。
+ *
+ * 引脚（can0m1）：
+ *   CAN0_TX = GPIO2_A1（mux 4）
+ *   CAN0_RX = GPIO2_A2（mux 4）
+ *
+ * 用法（板子上）：
+ *   cp can0.dtbo /boot/overlays/
+ *   /root/can0/set_overlay.sh && reboot
+ *   insmod /root/can0/can0.ko
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	/* target = <&can0>：用 base dtb 的 __symbols__ 找到 /can@fe570000 节点。
+	 * 前提是编译 base dtb 时用了 dtc -@（泰山派 SDK 的 dtb 满足）。 */
+	fragment@0 {
+		target = <&can0>;
+
+		__overlay__ {
+			/*
+			 * 只改这一个属性。
+			 * 注意不要在这里写 reg/clocks/interrupts ——
+			 * 那些属性 base 已经写好了，overlay 重复写会导致
+			 * "重复节点/属性冲突"或覆盖掉正确的值。
+			 */
+			status = "okay";
+		};
+	};
+};
