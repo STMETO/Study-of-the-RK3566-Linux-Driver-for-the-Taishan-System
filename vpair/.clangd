@@ -1,0 +1,19 @@
+# clangd 配置：剔除 GCC/内核专用的编译选项，让 clang 能解析内核源码
+#
+# 内核用 GCC 编译，编译数据库（compile_commands.json）里有一批 clang
+# 不认识的选项（-fno-allow-store-data-races、-mstack-protector-guard 等）。
+# 这里让 clangd 把它们去掉，剩下的 -I / -D 就足够做代码跳转与补全。
+CompileFlags:
+  Remove:
+    - -fno-allow-store-data-races
+    - -fconserve-stack
+    - -femit-struct-debug-baseonly
+    - -fno-var-tracking
+    - -mstack-protector-guard=*
+    - -mstack-protector-guard-reg=*
+    - -mstack-protector-guard-offset=*
+    - -mabi=lp64
+    - -Wa,*
+    - -Wp,-MMD,*
+    - -Werror
+    - -Werror=*

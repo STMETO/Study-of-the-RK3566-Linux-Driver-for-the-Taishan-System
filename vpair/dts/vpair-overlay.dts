@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * vpair-overlay.dts —— 为 vpair 驱动提供设备树节点
+ *
+ * vpair 是纯软件虚拟网卡，不需要任何寄存器/引脚/中断，所以节点里
+ * 只有 compatible + pairs 两个属性。它存在的意义是演示：
+ *   真实网卡驱动也是由 DT 节点 -> platform_device -> probe 这条链路启动的。
+ *
+ * 用法（板端）：
+ *   cp vpair.dtbo /boot/overlays/
+ *   # 在 /boot/ubootEnv.txt 的 overlays= 里加上 vpair
+ *   重启后 /proc/device-tree/vpair/ 出现，驱动自动 probe
+ *
+ * 也可以不挂 overlay，直接 insmod vpair.ko pairs=N（见 README）。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "rockchip,rk3566";
+
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名 vpair，没有 reg 属性 => 没有 unit address，
+			 * 不会占用任何地址空间。
+			 */
+			vpair {
+				compatible = "work,vpair";
+
+				/* 创建几对虚拟网卡（1-8），驱动里默认 1 */
+				pairs = <1>;
+
+				status = "okay";
+			};
+		};
+	};
+};
