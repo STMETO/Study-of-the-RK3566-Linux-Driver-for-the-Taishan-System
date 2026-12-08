@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-vpair.dts —— 备用：整颗设备树（不挂 overlay 时整体替换 dtb 用）
+ *
+ * 直接 include 主 dts，然后在根节点下加 vpair 节点。适合调试时用
+ *   ./build.sh kernel   （或手动 dtc 编译）
+ * 整体烧写 dtb 的场景；日常用 overlay 即可。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	vpair {
+		compatible = "work,vpair";
+		pairs = <1>;
+		status = "okay";
+	};
+};
