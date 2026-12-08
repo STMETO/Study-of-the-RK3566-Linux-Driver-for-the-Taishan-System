@@ -21,6 +21,7 @@
 | [`vblk/`](vblk/README.md) | platform + blk-mq 块设备 | 纯软件模拟 | `vblk` | 虚拟 RAM 磁盘，学 blk-mq / gendisk / queue_rq |
 | [`vloop/`](vloop/README.md) | blk-mq + vfs | 普通文件 | `vloop` | 文件后端的块设备（loop 风格），学异步 queue_rq / 页缓存 / 动态容量 |
 | [`can0/`](can0/README.md) | can_priv + netdev（CAN 子系统） | 板载 CAN0（GPIO2_A1/A2） | `can0` | BSP 级 CAN 设备驱动，学 net_device/can_priv 装配与收发路径 |
+| [`vpair/`](vpair/README.md) | platform + 网络子系统 | 纯软件虚拟网卡对 | `vpair` | 虚拟网卡对：net_device_ops / NAPI / skb 全流程，可 ping/tcpdump |
 
 每个工程目录**自包含**，结构完全一致：
 
