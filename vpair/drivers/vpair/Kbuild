@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# 只编译 vpair.c 这一个源文件。
+# 驱动里没有额外依赖的 .o，直接写 obj-m 即可。
+obj-m := vpair.o
