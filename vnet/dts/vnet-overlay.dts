@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * vnet-overlay.dts —— 虚拟网卡对驱动（vnet）的设备树 Overlay
+ *
+ * 【学习要点：为什么纯软件虚拟网卡也配一份设备树？】
+ *   真实嵌入式网卡（例如泰山派上的 gmac1@fe010000）的启动链路是：
+ *     设备树节点 -> 内核解析生成 platform_device
+ *               -> 按 compatible 匹配到 platform_driver
+ *               -> 内核调用驱动的 probe() 函数注册 net_device
+ *
+ *   这里虽然是纯软件网卡（不占寄存器地址，不接引脚，也不占硬件中断），
+ *   但写一份设备树 Overlay 可以让你把「DT -> platform -> net_device」的
+ *   完整注册链路串起来，和前面学的 led8（platform + cdev）形成一一对应。
+ *
+ * 【使用方法】
+ *   方式 1（走设备树链路）：把 out/vnet.dtbo 放到板子 /boot/overlays/，
+ *           运行 ./set_overlay.sh 并重启，内核加载 vnet.ko 后会自动 probe。
+ *   方式 2（免重启直测）：不挂 overlay，直接在板子执行：
+ *           insmod vnet.ko pairs=1
+ *           驱动检测到没有设备树节点时，会自动创建一个兜底 platform_device。
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	/* 声明此 overlay 适用于瑞芯微 RK3566 平台 */
+	compatible = "rockchip,rk3566";
+
+	/*
+	 * fragment@0：向目标节点追加子节点
+	 * target-path = "/" 表示挂载到整棵设备树的根节点下，
+	 * 内核启动时扫描根节点子节点，就会自动为它创建 platform_device。
+	 */
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			/*
+			 * 节点名 vnet：
+			 *   - 没有 reg 属性 => 节点名后面不需要 @地址（unit-address）
+			 *   - 没有 interrupts / pinctrl-0 => 不占硬件中断、不占引脚
+			 */
+			vnet {
+				/*
+				 * compatible 必须与驱动 vnet.c 中 of_device_id 表完全一致：
+				 *   { .compatible = "work,vnet" }
+				 * 内核就是靠这个字符串把设备树节点和驱动绑定在一起的。
+				 */
+				compatible = "work,vnet";
+
+				/*
+				 * 自定义整数属性：指定要创建几对背靠背虚拟网卡（范围 1~8）
+				 * 驱动在 probe() 里通过 of_property_read_u32(np, "pairs", ...) 读取。
+				 * pairs = <1> 表示创建 1 对网卡：vnet0a <-> vnet0b。
+				 */
+				pairs = <1>;
+
+				/* 使能该设备节点（若改为 "disabled"，内核不会为它调用 probe） */
+				status = "okay";
+			};
+		};
+	};
+};
