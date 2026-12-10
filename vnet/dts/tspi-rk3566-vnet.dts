@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-vnet.dts —— 整板设备树参考（备用方案）
+ *
+ * 说明：
+ *   日常开发推荐用 vnet-overlay.dts 动态挂载（不改整板 dtb）；
+ *   如果某些环境未启用 U-Boot overlay，可以用本文件直接 #include
+ *   泰山派基准板级 dts，再在根节点追加 vnet 节点，编译出完整 dtb。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+/ {
+	vnet {
+		compatible = "work,vnet";
+		pairs = <1>;
+		status = "okay";
+	};
+};
