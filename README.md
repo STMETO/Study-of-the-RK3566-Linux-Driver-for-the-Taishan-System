@@ -23,6 +23,7 @@
 | [`can0/`](can0/README.md) | can_priv + netdev（CAN 子系统） | 板载 CAN0（GPIO2_A1/A2） | `can0` | BSP 级 CAN 设备驱动，学 net_device/can_priv 装配与收发路径 |
 | [`vpair/`](vpair/README.md) | platform + 网络子系统 | 纯软件虚拟网卡对 | `vpair` | 虚拟网卡对：net_device_ops / NAPI / skb 全流程，可 ping/tcpdump |
 | [`vnet/`](vnet/README.md) | platform + 网络子系统 | 纯软件虚拟网卡对 | `vnet` | 教学精简版虚拟网卡对：对照字符设备学 net_device_ops / NAPI / skb |
+| [`gmac1/`](gmac1/README.md) | platform + 网络子系统 + MDIO/PHY | 板载 GMAC1 + RTL8211F | `gmac1` | 真实硬件千兆网卡教学骨架：DMA 描述符环 / 硬中断 NAPI / MDIO / phylib |
 
 每个工程目录**自包含**，结构完全一致：
 
