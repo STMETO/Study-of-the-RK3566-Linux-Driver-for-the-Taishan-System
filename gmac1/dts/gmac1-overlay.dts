@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * gmac1-overlay.dts —— 泰山派 RK3566 板载千兆网卡（gmac1@fe010000）教学用 Overlay
+ *
+ * 【重要提示：本工程定位为教学学习，不建议直接挂到正在用 SSH 的板子上！】
+ *   泰山派基准设备树（tspi-rk3566-gmac1-v10.dtsi）里已经开启了 &gmac1，
+ *   并由内核内置的瑞芯微原厂驱动（rockchip,rk3568-gmac / stmmac）接管作为 eth0。
+ *   如果把本 overlay 挂上板子，&gmac1 的 compatible 会被改为教学驱动
+ *   "work,rk3566-gmac1"，原厂 stmmac 将不再绑定 eth0，可能导致有线 SSH 断开。
+ *
+ * 【为什么还要写这份设备树？】
+ *   1. 完整展示真实 SoC 网卡节点长什么样：reg、interrupts、clocks、resets、
+ *      pinctrl、phy-mode、phy-handle、snps,reset-gpio、tx_delay/rx_delay、
+ *      以及子节点 mdio/phy@0；
+ *   2. 可在开发机上用 `make verify`（fdtoverlay）离线合并到基准 dtb，亲眼看清
+ *      最终合并后完整的 `ethernet@fe010000` 设备树节点！
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "rockchip,rk3566";
+
+	/*
+	 * 指向基准板级设备树里已定义好的 &gmac1（位于 /ethernet@fe010000）
+	 *
+	 * 基准设备树（rk356x.dtsi + tspi-rk3566-gmac1-v10.dtsi）已经为它配齐了：
+	 *   - reg = <0x0 0xfe010000 0x0 0x10000>     （64 KiB 寄存器窗口）
+	 *   - interrupts = <GIC_SPI 32 ...>, <29>    （macirq / eth_wake_irq）
+	 *   - clocks / clock-names                   （stmmaceth / aclk_mac / pclk_mac 等）
+	 *   - resets = <&cru SRST_A_GMAC1>           （MAC 硬件复位线）
+	 *   - snps,reset-gpio = <&gpio0 RK_PC7 ...>  （外挂 RTL8211F PHY 复位引脚）
+	 *   - phy-mode = "rgmii"                     （MAC <-> PHY 接口类型）
+	 *   - phy-handle = <&rgmii_phy0>             （指向 mdio1 下的 phy@0）
+	 *   - pinctrl-0 = <&gmac1m1_...>             （RGMII + MDIO 引脚复用）
+	 *
+	 * 这里只需覆盖 compatible，把该真实硬件节点改绑到我们的教学驱动 gmac1.ko。
+	 */
+	fragment@0 {
+		target = <&gmac1>;
+
+		__overlay__ {
+			/*
+			 * 改成独立教学 compatible，避免与内核内置的 stmmac 驱动抢同一个设备名。
+			 * 驱动 drivers/gmac1/gmac1.c 中的 of_device_id 表会匹配这个字符串。
+			 */
+			compatible = "work,rk3566-gmac1";
+
+			/*
+			 * 可选教学参数：TX/RX DMA 描述符环大小（必须是 2 的幂，驱动默认 64）。
+			 * 真实驱动通常默认 256/512，教学用 64 更方便理解环形索引回绕。
+			 */
+			work,ring-size = <64>;
+
+			status = "okay";
+		};
+	};
+};
