@@ -478,23 +478,33 @@ static netdev_tx_t vnet_start_xmit(struct sk_buff *skb,
 	 *         丢弃当前包，并叫停本端发包队列（反压）。
 	 */
 	if (unlikely(skb_queue_len(&peer_priv->rxq) >= VNET_RXQ_HIGH_WATER)) {
+		// 停止当前网卡的发送队列：内核后续不会再把新 skb 下发到 ndo_start_xmit
 		netif_stop_queue(ndev);
+		// 统计：发送队列被 stop 的次数
 		atomic64_inc(&priv->queue_stops);
 
 		/*
-		 * 内存屏障 + 二次检查：防止我们刚 stop 队列的同时，
-		 * 对端恰好在另一颗 CPU 上把 rxq 抽干并错过了 wake 信号。
-		 */
+		* 内存屏障 + 二次检查：防止我们刚 stop 队列的同时，
+		* 对端恰好在另一颗 CPU 上把 rxq 抽干并错过了 wake 信号。
+		*/
 		smp_mb();
+		/*
+		* 二次校验：在 stop 之后，确认对端队列是否已经降到低水位
+		* 如果已经空/低于低水位，说明反压条件瞬间消失，不需要停队列了，立刻唤醒
+		*/
 		if (skb_queue_len(&peer_priv->rxq) <= VNET_RXQ_LOW_WATER) {
 			netif_wake_queue(ndev);
 			atomic64_inc(&priv->queue_wakes);
 		}
 
+		// 统计 TX 方向丢包
 		vnet_stat_inc_tx_drop(priv);
+		// 释放这个 skb，包丢弃
 		dev_kfree_skb_any(skb);
+		// 返回 NETDEV_TX_OK：告诉协议栈这个包处理完毕（这里是驱动主动丢弃，不是拥塞重试）
 		return NETDEV_TX_OK;
 	}
+
 
 	/*
 	 * 正常发送路径：
@@ -601,17 +611,17 @@ static int vnet_change_mtu(struct net_device *ndev, int new_mtu)
  * 没实现的成员留空即可，内核会按默认行为处理。
  */
 static const struct net_device_ops vnet_netdev_ops = {
-	.ndo_open            = vnet_open,
-	.ndo_stop            = vnet_stop,
-	.ndo_start_xmit      = vnet_start_xmit,
-	.ndo_get_stats64     = vnet_get_stats64,
-	.ndo_change_mtu      = vnet_change_mtu,
+	.ndo_open            = vnet_open,	// ip link set vnet0a up
+	.ndo_stop            = vnet_stop,	// ip link set vnet0a down
+	.ndo_start_xmit      = vnet_start_xmit,	// 	协议栈将数据包交给该网卡发送
+	.ndo_get_stats64     = vnet_get_stats64,	// ip -s link show vnet0a
+	.ndo_change_mtu      = vnet_change_mtu,	// ip link set vnet0a mtu 1400
 	/*
 	 * 直接复用内核标准以太网 MAC 修改函数（支持 `ip link set dev vnet0a address ...`）：
 	 * 它会自动校验是否合法单播 MAC，并在 Linux 6.1 中安全调用 eth_hw_addr_set()。
 	 */
-	.ndo_set_mac_address = eth_mac_addr,
-	.ndo_validate_addr   = eth_validate_addr,
+	.ndo_set_mac_address = eth_mac_addr,	// ip link set vnet0a address ...
+	.ndo_validate_addr   = eth_validate_addr,	// 	网卡启动前检查当前 MAC 地址是否合法
 };
 
 /*
@@ -670,6 +680,9 @@ static void vnet_get_ethtool_stats(struct net_device *ndev,
 	data[3] = atomic64_read(&priv->queue_wakes);
 }
 
+// `net_device_ops`：**网卡运行控制与数据通路回调**（up/down、发包、改 MTU、MAC），包收发、网卡启停走这里；
+// `ethtool_ops`：**ethtool 工具查询 / 配置回调**，
+// 专门给 `ethtool` 这套用户态工具使用，属于网卡信息、硬件 / 驱动状态查询接口，**不是报文收发路径上的环节**。
 static const struct ethtool_ops vnet_ethtool_ops = {
 	.get_drvinfo       = vnet_get_drvinfo,
 	/* 标准内核助手：直接返回 netif_carrier_ok(ndev)，对应 Link detected: yes/no */
@@ -690,33 +703,64 @@ static const struct ethtool_ops vnet_ethtool_ops = {
  *
  * 在分配 struct net_device 内存后、注册前由内核调用，用来填默认以太网属性。
  */
+/*
+ * vnet_setup() —— 传给 alloc_netdev() 的初始化回调
+ * 调用时机：内核刚分配好 net_device + 私有连续内存、alloc_netdev 返回之前，
+ *          此时网卡还没有调用 register_netdev，对用户态不可见。
+ * 职责：填充以太网基础属性、驱动回调集合、能力特性，属于网卡静态基础配置。
+ */
 static void vnet_setup(struct net_device *ndev)
 {
 	/*
-	 * ether_setup() 填充标准以太网默认值：
-	 *   - mtu = 1500
-	 *   - hard_header_len = 14 (ETH_HLEN)
-	 *   - addr_len = 6 (ETH_ALEN)
-	 *   - type = ARPHRD_ETHER
-	 *   - flags = IFF_BROADCAST | IFF_MULTICAST
-	 */
+	* ether_setup(ndev)：内核提供的以太网通用初始化函数
+	* 自动填充以太网设备一套标准默认值：
+	*   ndev->mtu            = 1500          默认标准MTU
+	*   ndev->hard_header_len = ETH_HLEN(14)  以太网帧头长度
+	*   ndev->addr_len       = ETH_ALEN(6)   MAC地址长度
+	*   ndev->type           = ARPHRD_ETHER  设备类型：以太网
+	*   ndev->flags          |= IFF_BROADCAST | IFF_MULTICAST
+	*                         支持广播、多播标志
+	* 注意：它不会设置 netdev_ops / ethtool_ops，需要驱动自己覆盖。
+	*/
 	ether_setup(ndev);
 
-	/* 绑定操作集 */
+	/*
+	* netdev_ops：网络设备核心操作回调表
+	* 协议栈收发链路会调用这里的函数：ndo_open、ndo_stop、ndo_start_xmit、ndo_get_stats 等
+	* 是虚拟网卡发包转发逻辑的核心入口。
+	*/
 	ndev->netdev_ops  = &vnet_netdev_ops;
+	/*
+	* ethtool_ops：ethtool 工具对应的回调集合
+	* 用户执行 ethtool、ethtool -i、ethtool -K 等命令时，内核走到这里回调，
+	* 用来展示网卡信息、配置卸载特性等。
+	*/
 	ndev->ethtool_ops = &vnet_ethtool_ops;
 
-	/* 允许用户态通过 `ip link set mtu` 调整的范围（支持标准帧与巨型帧） */
-	ndev->min_mtu = ETH_MIN_MTU; /* 68 字节 */
-	ndev->max_mtu = ETH_MAX_MTU; /* 65535 字节 */
+	/*
+	* min_mtu / max_mtu：限制用户修改 MTU 的合法区间
+	* ip link set dev xxx mtu xxx 会在内核校验，超出范围返回失败。
+	* ETH_MIN_MTU  68：IPv4 最小要求 MTU
+	* ETH_MAX_MTU 65535：内核以太网允许的最大 MTU，支持巨帧（jumbo frame）
+	*/
+	ndev->min_mtu = ETH_MIN_MTU;
+	ndev->max_mtu = ETH_MAX_MTU;
 
 	/*
-	 * 声明支持高内存 DMA（纯软件不挑内存区）。
-	 * 注意：这里刻意不设 NETIF_F_HW_CSUM，让协议栈按标准方式计算真实校验和，
-	 * 这样用 tcpdump 抓包时每个 TCP/UDP/ICMP 报文的校验和都是正确有效的。
-	 */
+	* ndev->features：网卡硬件/驱动支持的 offload 与内存能力位图
+	* NETIF_F_HIGHDMA：表示驱动可以处理位于高端内存（HIGHMEM）的 skb。
+	* 本驱动是纯软件虚拟网卡，没有硬件 DMA 限制，打上这个标记告诉内核：
+	* 不需要把 skb 拷贝到低内存区，可以直接使用高内存报文，减少拷贝开销。
+	*
+	* 刻意不添加 NETIF_F_HW_CSUM：
+	* NETIF_F_HW_CSUM 代表硬件（或驱动模拟硬件）负责校验和卸载，协议栈可以跳过计算。
+	* 如果开启这个标志，协议栈会不填充 TCP/UDP/ICMP 校验和，留给驱动填充；
+	* 本设计选择交给协议栈算出真实校验和，tcpdump 抓包看到的校验和是正常值，
+	* 避免抓包时出现“校验和错误”的迷惑现象，方便调试。
+	*/
 	ndev->features |= NETIF_F_HIGHDMA;
 }
+ 
 
 /* 分配并初始化单张网卡（尚未 register_netdev） */
 static struct net_device *vnet_alloc_one(struct device *parent,
@@ -730,6 +774,10 @@ static struct net_device *vnet_alloc_one(struct device *parent,
 	 *   alloc_netdev() 是 alloc_etherdev() 的底层版本，允许自定义网卡名和 setup 回调。
 	 *   NET_NAME_UNKNOWN 表示名字由驱动指定（如 "vnet0a"）。
 	 */
+	// lloc_netdev 在一块连续内存里，头部是struct net_device，后面紧跟着你的私有 vnet_priv；
+	// 函数返回这块连续内存的起始地址，也就是net_device *ndev。私有区不是独立分配出来的第二块内存。
+	// `vnet_setup` 是 `alloc_netdev` 在刚分配好内存之后、函数返回之前回调的，
+	// 所以它是在分配流程里面执行，用来初始化网卡属性
 	ndev = alloc_netdev(sizeof(*priv), name, NET_NAME_UNKNOWN, vnet_setup);
 	if (!ndev)
 		return NULL;
@@ -745,6 +793,7 @@ static struct net_device *vnet_alloc_one(struct device *parent,
 	eth_hw_addr_random(ndev);
 
 	/* 初始化私有数据 */
+	// 类似于containerof
 	priv = netdev_priv(ndev);
 	priv->ndev = ndev;
 	skb_queue_head_init(&priv->rxq);
@@ -778,68 +827,91 @@ static void vnet_free_unregistered(struct net_device *ndev)
 	free_netdev(ndev);
 }
 
-/* 创建并注册一对背靠背网卡：vnet<idx>a <-> vnet<idx>b */
-static int vnet_create_pair(struct device *parent, unsigned int idx,
-			    struct vnet_pair *pair)
+/*
+ * 创建并注册一对背靠背虚拟网卡：vnet<idx>a <-> vnet<idx>b
+ * 这两张网卡是点对点配对，一张收到包直接转发给对端 peer
+ *
+ * @parent: 父 device（platform device），用于日志、设备归属
+ * @idx:   网卡对编号，用来拼接网卡名字，例如 idx=0 → vnet0a、vnet0b
+ * @pair:  出参，保存两张 net_device 指针，供上层管理、卸载时使用
+ *
+ * 返回值：0 成功；负错误码失败
+ */
+ static int vnet_create_pair(struct device *parent, unsigned int idx,
+	struct vnet_pair *pair)
 {
-	char name_a[IFNAMSIZ];
-	char name_b[IFNAMSIZ];
-	struct net_device *dev_a, *dev_b;
-	struct vnet_priv *priv_a, *priv_b;
+	char name_a[IFNAMSIZ];   // 网卡 a 名称缓冲区，IFNAMSIZ 内核定义：网卡名最大长度
+	char name_b[IFNAMSIZ];   // 网卡 b 名称缓冲区
+	struct net_device *dev_a, *dev_b;   // 两个网卡实例（内核 net_device 结构）
+	struct vnet_priv *priv_a, *priv_b;  // 网卡私有数据，netdev_priv 获取
 	int ret;
 
+	// 拼接网卡名称：idx=0 → "vnet0a"、"vnet0b"
 	snprintf(name_a, sizeof(name_a), "vnet%ua", idx);
 	snprintf(name_b, sizeof(name_b), "vnet%ub", idx);
 
-	/* 第 1 步：分别分配并初始化两张网卡 */
+	/* -------------------------- 第 1 步：分配 + 初始化两张网卡 -------------------------- */
+	// vnet_alloc_one：分配 net_device + 私有 priv 空间、基础初始化（ops、mtu、mac 等）
+	// 此时网卡还没有注册到内核网络栈，用户态不可见
 	dev_a = vnet_alloc_one(parent, name_a);
 	if (!dev_a)
-		return -ENOMEM;
+		return -ENOMEM;  // 内存分配失败，直接返回
 
 	dev_b = vnet_alloc_one(parent, name_b);
 	if (!dev_b) {
+		// a 已经分配出来，b 分配失败，要释放 a，防止内存泄漏
 		vnet_free_unregistered(dev_a);
 		return -ENOMEM;
 	}
 
-	/*
-	 * 第 2 步：在 register_netdev() 【之前】把两张卡的 peer 指针互相连好！
-	 * 原因：一旦调用 register_netdev()，网卡就对整个系统可见，用户态或 udev
-	 * 可能在同一毫秒内把它 up 并开始发包，所以所有初始化必须在注册前完成。
-	 */
-	priv_a = netdev_priv(dev_a);
-	priv_b = netdev_priv(dev_b);
-	priv_a->peer = dev_b;
-	priv_b->peer = dev_a;
+	/* -------------------------- 第 2 步：双向绑定 peer 指针 --------------------------
+	* 【重点：必须在 register_netdev 之前完成配对】
+	* register_netdev 之后，网卡对外可见：udev、ip link、用户程序可以立刻把网卡 up、发包。
+	* 如果 peer 指针还没赋值就注册，一旦有数据包进来，访问 peer 会 NULL 解引用，内核 oops。
+	*/
+	priv_a = netdev_priv(dev_a);  // 拿到 dev_a 对应的私有数据区
+	priv_b = netdev_priv(dev_b);  // 拿到 dev_b 对应的私有数据区
+	priv_a->peer = dev_b;         // a 的对端是 b
+	priv_b->peer = dev_a;         // b 的对端是 a，双向背靠背
 
-	/* 第 3 步：正式向内核网络子系统注册，注册成功后 /sys/class/net/ 下立即出现 */
+	/* -------------------------- 第 3 步：注册网卡到内核网络子系统 --------------------------
+	* register_netdev：把 net_device 挂入内核网络栈，创建 sysfs 条目、通知 netlink。
+	* 调用成功之后：/sys/class/net/ 出现网卡，ip link 可以看到，协议栈可以收发报文。
+	*/
 	ret = register_netdev(dev_a);
 	if (ret) {
 		dev_err(parent, "注册网卡 %s 失败: %d\n", name_a, ret);
-		goto err_free_both;
+		goto err_free_both;  // a 注册失败，直接释放两张未注册的网卡
 	}
 
 	ret = register_netdev(dev_b);
 	if (ret) {
 		dev_err(parent, "注册网卡 %s 失败: %d\n", name_b, ret);
-		goto err_unreg_a;
+		goto err_unreg_a;    // b 注册失败：a 已经注册成功，需要先反注册 a
 	}
 
+	// 全部成功，把两个设备指针回填到 vnet_pair，上层保存用于后续清理
 	pair->dev_a = dev_a;
 	pair->dev_b = dev_b;
 
+	// 打印日志：%pM 是内核格式化 MAC 地址的打印修饰符
 	dev_info(parent, "已创建虚拟网卡对: %s (%pM) <-> %s (%pM)\n",
-		 dev_a->name, dev_a->dev_addr,
-		 dev_b->name, dev_b->dev_addr);
+		dev_a->name, dev_a->dev_addr,
+		dev_b->name, dev_b->dev_addr);
 	return 0;
 
+	/* ---------- 错误处理分支，顺序和注册流程反向，保证资源干净 ---------- */
 err_unreg_a:
+	// b 注册失败，但 a 已经注册成功：先注销 a
 	unregister_netdev(dev_a);
 err_free_both:
+	// 走到这里：至少一张网卡没有注册成功，直接释放（vnet_free_unregistered 专门释放
+	// 还没有经过 register_netdev 的 net_device，和 unregister_netdev 区分开）
 	vnet_free_unregistered(dev_b);
 	vnet_free_unregistered(dev_a);
 	return ret;
 }
+
 
 /*
  * 安全销毁一对虚拟网卡
@@ -969,27 +1041,62 @@ static struct platform_driver vnet_platform_driver = {
  *     我们检测到 vnet_probed_cnt == 0，就会自动创建一个同名兜底 platform_device，
  *     同样会触发 vnet_probe()，开箱即用！
  */
+/*
+1. 设备树路径（推荐正式使用）
+加载 dtbo，设备树节点 compatible = "work,vnet"存在。platform_driver_register时内核自动匹配，
+调用 `vnet_probe` → `vnet_probed_cnt` 变成 1。`if (atomic_read(...) == 0)` 条件不成立，
+不再手动创建兜底 platform_device。
+
+2. 兜底路径（快速测试，不需要 dtbo）板子上没有对应的设备树节点，
+`platform_driver_register` 之后，没有任何自动匹配，`vnet_probed_cnt` 仍然是 `0`。
+代码进入 if 分支，手动 `platform_device_register_simple` 造一个 `vnet` 的 platform 设备。
+内核再次做驱动 - 设备匹配，再次调用 `vnet_probe`，完成虚拟网卡对创建。
+*/
 static int __init vnet_init(void)
 {
 	int ret;
 
+	// 第一步：注册 platform 驱动结构体。
+	// 内核会拿这个驱动的 of_match_table（compatible = "work,vnet"）去扫描当前设备树。
+	// 如果已经存在匹配的设备树节点（dtbo 提前加载），内核同步触发 vnet_probe。
 	ret = platform_driver_register(&vnet_platform_driver);
 	if (ret)
+		// 驱动注册失败，直接返回错误，后续逻辑不再执行
 		return ret;
 
+	/*
+	* vnet_probed_cnt 是全局原子计数：
+	* 只要任意一次 vnet_probe 被成功执行，就会执行 atomic_inc(&vnet_probed_cnt)，计数 +1。
+	*
+	* 这里判断：如果计数仍然等于 0
+	* 含义：设备树里没有匹配到 "work,vnet" 的节点，没有走设备树路径触发 probe。
+	* 这时我们手动构造一个 platform_device（兜底设备），让驱动的 probe 依然跑起来。
+	*/
 	if (atomic_read(&vnet_probed_cnt) == 0) {
+		// 动态注册一个简单的 platform 设备，名字等于 DRV_NAME = "vnet"
+		// PLATFORM_DEVID_NONE：不分配额外设备 ID，简单匹配名字
+		// 后两个参数：没有资源（memory/irq 等），资源数量 0
 		vnet_fallback_pdev = platform_device_register_simple(
 			DRV_NAME, PLATFORM_DEVID_NONE, NULL, 0);
+
+		// 判断手动创建兜底设备是否失败（内存不足等情况）
 		if (IS_ERR(vnet_fallback_pdev)) {
+			// 取出错误码
 			ret = PTR_ERR(vnet_fallback_pdev);
 			vnet_fallback_pdev = NULL;
+
+			// 回滚：把刚才注册成功的 platform driver 注销，避免残留
 			platform_driver_unregister(&vnet_platform_driver);
 			return ret;
 		}
 	}
 
+	// 两种分支走到这里：
+	// 1. 有设备树节点：probe 已经跑完，vnet_probed_cnt > 0，不创建兜底设备，直接返回成功
+	// 2. 无设备树节点：兜底 pdev 注册成功，内核再次匹配驱动，触发 probe
 	return 0;
 }
+ 
 
 static void __exit vnet_exit(void)
 {

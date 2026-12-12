@@ -491,7 +491,7 @@ static blk_status_t vloop_queue_rq(struct blk_mq_hw_ctx *hctx,
 	// 将 work 提交到 vloop 专属串行工作队列
 	// queue_work 返回 false 代表 work 已经在队列/正在运行，提交失败
 	if (!queue_work(priv->wq, &cmd->work))
-	return BLK_STS_RESOURCE;
+		return BLK_STS_RESOURCE;
 
 	// 提交成功，返回正常状态码
 	return BLK_STS_OK;

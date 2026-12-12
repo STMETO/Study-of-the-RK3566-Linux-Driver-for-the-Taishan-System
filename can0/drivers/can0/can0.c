@@ -117,6 +117,7 @@ enum rk_can0_reg {
 };
 
 /* CAN_MODE 位 */
+// CAN_MODE是一个 32 位寄存器，每一位单独控制一项功能；BIT(n)就是 1 << n，表示第 n 位
 #define MODE_FDOE	BIT(15)		/* FD 操作使能（经典 CAN 也照原厂置位） */
 #define MODE_AUTO_RETX	BIT(10)
 #define MODE_RXSORT	BIT(7)
