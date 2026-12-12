@@ -1,0 +1,19 @@
+# clangd 配置：剔除内核 GCC 专用编译选项，保证 VSCode Remote-SSH 代码跳转正常
+#
+# 说明：
+#   compile_commands.json 里包含内核模块（含 -I include/）与用户态 CLI 的
+#   真实编译参数，clangd 去掉下面这些 clang 不认识的 GCC 选项即可准确解析。
+CompileFlags:
+  Remove:
+    - -fno-allow-store-data-races
+    - -fconserve-stack
+    - -femit-struct-debug-baseonly
+    - -fno-var-tracking
+    - -mstack-protector-guard=*
+    - -mstack-protector-guard-reg=*
+    - -mstack-protector-guard-offset=*
+    - -mabi=lp64
+    - -Wa,*
+    - -Wp,-MMD,*
+    - -Werror
+    - -Werror=*
