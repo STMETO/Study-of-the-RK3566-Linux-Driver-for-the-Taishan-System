@@ -1,0 +1,7 @@
+# 构建产物与临时目录（不入库）
+/out/
+/build/
+
+# clangd 编译数据库与本地索引缓存（按需 make compdb 生成）
+compile_commands.json
+/.cache/

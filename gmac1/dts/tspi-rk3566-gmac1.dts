@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * tspi-rk3566-gmac1.dts —— 整板设备树参考（备用，供学习对照与 make dtb 编译验证）
+ *
+ * 直接 #include 泰山派基准设备树（内部已包含 tspi-rk3566-gmac1-v10.dtsi），
+ * 再覆盖 &gmac1 的 compatible 指向教学驱动 "work,rk3566-gmac1"。
+ */
+
+#include "tspi-rk3566-user-v10-linux.dts"
+
+&gmac1 {
+	compatible = "work,rk3566-gmac1";
+	work,ring-size = <64>;
+	status = "okay";
+};

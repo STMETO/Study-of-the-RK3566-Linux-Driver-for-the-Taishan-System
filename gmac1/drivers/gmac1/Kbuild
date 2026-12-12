@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# 把 drivers/gmac1/gmac1.c 编译为外部内核模块 gmac1.ko
+# ccflags-y 指定头文件搜索路径（staging 编译时会把 include/gmac1_regs.h 一起拷入）
+obj-m := gmac1.o
+ccflags-y += -I$(src)
